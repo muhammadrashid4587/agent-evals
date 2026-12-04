@@ -15,11 +15,11 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Forty-four scorers: exact match, substring, contains-all,
+- Forty-five scorers: exact match, substring, contains-all,
   contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
   numeric range, JSON-path count, JSON-path existence, JSON-path
-  regex, JSON
+  regex, JSON-path substring, JSON
   subset, JSON equality, fuzzy similarity, levenshtein similarity, starts with, ends with, one of,
   length range,
   numeric range, numeric tolerance, and a judge scorer that scores
@@ -130,6 +130,7 @@ detail; the run continues with the remaining cases.
 | `json_path_length` | `{"path": "$.message", "min": 5, "max": 50}` | the length of the value at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_exists` | `{"path": "$.result.id"}` | the value at the JSON path exists (optional `"non_null": true` requires it not be null) |
 | `json_path_regex` | `{"path": "$.result.id", "pattern": "^USR-\\d+$"}` | the string at the JSON path matches the regex (optional `"ignore_case": true`) |
+| `json_path_contains` | `{"path": "$.message", "substring": "hello"}` | the string at the JSON path contains the substring (optional `"ignore_case": true`) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
 | `fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is similar enough to the expected string (SequenceMatcher ratio at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
@@ -143,12 +144,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all forty-four with an example spec and a one-line
+prints all forty-five with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (44):
+# Scorers (45):
 #   exact                     {"type": "exact", "expected": "19"}  output equals the expected string
 #   avg_word_length           {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance      {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
@@ -156,6 +157,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_length          {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
 #   json_path_exists          {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
 #   json_path_regex           {"type": "json_path_regex", "path": "$.result.id", "pattern": "^USR-\\d+$"}  the string at the JSON path matches the regex
+#   json_path_contains        {"type": "json_path_contains", "path": "$.message", "substring": "hello"}  the string at the JSON path contains the substring
 #   keyword_order             {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
 #   regex_any                 {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
 #   regex_all                 {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
@@ -312,6 +314,31 @@ string scored the same way agrees with `regex` on the bare string
 — and a literal pattern that matches the whole value agrees with
 `json_path` given that value as expected — both consistency checks
 are pinned in the tests.
+
+The `json_path_contains` scorer is the substring counterpart of
+`json_path`: where that scorer checks that the value at a path
+equals an expected value, `json_path_contains` checks that a string
+at a path contains a substring — an agent that has to return a
+message mentioning `hello`, a status field that must contain `ok`,
+a summary that must name a term. The substring matches anywhere in
+the string, like `contains`, so `ell` matches `hello` while `ok`
+matches a status of `all ok here`. It uses the same path language,
+so `$.message` and `items[0].name` both work, and the same failure
+modes: an output that is not valid JSON fails with a score of 0.0,
+a missing key or index fails the same way, and a value at the path
+that is not a string — a number, a bool, null, an object — fails
+too, because only a string has text to search, so a number `42`
+does not contain `"42"` even though its string form would. It
+accepts an optional `"ignore_case": true`, case-folding both the
+substring and the value like `contains`. The score is
+all-or-nothing, like `contains`: 1.0 on a match, 0.0 on a miss, and
+an empty substring passes vacuously, because every string contains
+it. A missing `path` or `substring`, a non-string `substring`, or
+a malformed path is a scorer error. The same string scored the
+same way agrees with `contains` on the bare string — and a
+substring that is the whole value agrees with `json_path` given
+that value as expected — both consistency checks are pinned in
+the tests.
 
 The JSON-subset scorer checks several fields at once where
 `json_path` checks one: `expected` is an object, and every field it
@@ -2713,3 +2740,18 @@ make demo    # run both example suites through the CLI
   string, and a literal pattern matching the whole value agrees
   with `json_path` — both consistency checks pinned in tests.~~
   (done in v0.78.0)
+- ~~`json_path_contains` scorer: the substring counterpart of
+  `json_path` — it checks that a string at a JSON path contains a
+  substring, e.g. a message that must mention `hello` or a status
+  that must contain `ok`, with the substring matching anywhere in
+  the string like `contains`, using the same path language
+  (`$.message`, `items[0].name`), with an optional
+  `"ignore_case": true`, invalid JSON or a missing key failing
+  with 0.0, a non-string value at the path failing too (a number
+  `42` does not contain `"42"`), an all-or-nothing score like
+  `contains`, an empty substring passing vacuously, and a missing
+  or non-string `substring` or a malformed path rejected as a
+  scorer error. The same string agrees with `contains` on the bare
+  string, and a substring that is the whole value agrees with
+  `json_path` — both consistency checks pinned in tests.~~
+  (done in v0.79.0)

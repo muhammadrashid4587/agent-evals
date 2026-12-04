@@ -5556,6 +5556,258 @@ class TestJsonPathRegexScorer(unittest.TestCase):
         self.assertEqual(path_score, equals_score)
 
 
+class TestJsonPathContainsScorer(unittest.TestCase):
+    def test_match_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_contains",
+                    "path": "$.message",
+                    "substring": "hello",
+                }
+            ),
+            '{"message": "say hello there"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.message", detail)
+        self.assertIn("found", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_miss_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_contains",
+                    "path": "$.message",
+                    "substring": "goodbye",
+                }
+            ),
+            '{"message": "say hello there"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("not found", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_substring_matches_anywhere(self):
+        # Like contains, the substring need not be the whole value.
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_contains",
+                    "path": "$.message",
+                    "substring": "ell",
+                }
+            ),
+            '{"message": "hello"}',
+        )
+        self.assertTrue(ok)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_contains",
+                    "path": "items[0].name",
+                    "substring": "da",
+                }
+            ),
+            '{"items": [{"name": "ada"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_empty_substring_passes_vacuously(self):
+        # Like contains: every string contains the empty string.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_contains",
+                    "path": "$.message",
+                    "substring": "",
+                }
+            ),
+            '{"message": "hello"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_contains",
+                    "path": "$.v",
+                    "substring": "42",
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_contains",
+                    "path": "$.missing",
+                    "substring": "x",
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # Only a string has text to search: a number 42 does not
+        # contain "42" even though its string form would.
+        for output in (
+            '{"v": 42}',
+            '{"v": true}',
+            '{"v": null}',
+            '{"v": {"a": 1}}',
+            '{"v": [1, 2]}',
+        ):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "json_path_contains",
+                        "path": "$.v",
+                        "substring": "42",
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("to be a string", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_contains",
+                    "path": "$.status",
+                    "substring": "OK",
+                    "ignore_case": True,
+                }
+            ),
+            '{"status": "all ok here"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_contains", "substring": "x"}
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_missing_substring_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_contains", "path": "$.v"}),
+                '{"v": "x"}',
+            )
+
+    def test_non_string_substring_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_contains",
+                        "path": "$.v",
+                        "substring": 42,
+                    }
+                ),
+                '{"v": "42"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_contains",
+                        "path": "$.a..b",
+                        "substring": "x",
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_contains",
+                        "path": "$.v",
+                        "substring": "x",
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_agrees_with_contains_on_the_value_at_the_path(self):
+        # The same string scored the same way agrees with contains
+        # on the bare string — the two scorers share the same check.
+        for output, value in (
+            ('{"message": "say hello there"}', "say hello there"),
+            ('{"message": "goodbye"}', "goodbye"),
+        ):
+            with self.subTest(output=output):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_contains",
+                            "path": "$.message",
+                            "substring": "hello",
+                        }
+                    ),
+                    output,
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "contains", "substring": "hello"}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertEqual(path_score, bare_score)
+
+    def test_agrees_with_json_path_on_a_whole_value_substring(self):
+        # A substring that is the whole value is the same check as
+        # json_path with that value as expected.
+        output = '{"result": {"status": "ok"}}'
+        path_ok, _, path_score = score_case(
+            _case(
+                {
+                    "type": "json_path_contains",
+                    "path": "$.result.status",
+                    "substring": "ok",
+                }
+            ),
+            output,
+        )
+        equals_ok, _, equals_score = score_case(
+            _case(
+                {
+                    "type": "json_path",
+                    "path": "$.result.status",
+                    "expected": "ok",
+                }
+            ),
+            output,
+        )
+        self.assertEqual(path_ok, equals_ok)
+        self.assertEqual(path_score, equals_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
