@@ -584,6 +584,156 @@ class TestRegexCountScorer(unittest.TestCase):
             )
 
 
+class TestRegexAnyScorer(unittest.TestCase):
+    def test_first_pattern_matches(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "regex_any",
+                    "patterns": [r"^\d+$", "yes|no"],
+                }
+            ),
+            "42",
+        )
+        self.assertTrue(ok)
+        self.assertIn(r"pattern '^\\d+$' matched", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_second_pattern_matches(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "regex_any",
+                    "patterns": [r"^\d+$", "yes|no"],
+                }
+            ),
+            "the answer is no",
+        )
+        self.assertTrue(ok)
+        self.assertIn("pattern 'yes|no' matched", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_none_match_fails_all_or_nothing(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "regex_any",
+                    "patterns": [r"^\d+$", "yes|no"],
+                }
+            ),
+            "maybe",
+        )
+        self.assertFalse(ok)
+        self.assertIn("none of the patterns matched", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_list_fails(self):
+        ok, _, score = score_case(
+            _case({"type": "regex_any", "patterns": []}), "anything"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "regex_any",
+                    "patterns": [r"yes|no"],
+                    "ignore_case": True,
+                }
+            ),
+            "the answer is YES",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_patterns_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "regex_any"}), "hello")
+
+    def test_non_list_patterns_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "regex_any", "patterns": r"^\d+$"}), "42"
+            )
+
+    def test_non_string_pattern_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "regex_any", "patterns": [r"\d+", 42]}), "42"
+            )
+
+    def test_invalid_regex_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "regex_any", "patterns": [r"(["]}), "hello"
+            )
+
+    def test_invalid_regex_raises_even_after_a_match(self):
+        # Every pattern is compiled up front, so a bad pattern is a
+        # scorer error even when an earlier pattern already matched.
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "regex_any", "patterns": [r"\d+", r"(["]}),
+                "42",
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "regex_any",
+                        "patterns": [r"x"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                "x",
+            )
+
+    def test_agrees_with_contains_any_on_literal_patterns(self):
+        # Literal patterns are plain substrings: regex_any and
+        # contains_any give the same verdict either way.
+        for output in ("say hi", "goodbye"):
+            with self.subTest(output=output):
+                any_ok, _, _ = score_case(
+                    _case(
+                        {
+                            "type": "regex_any",
+                            "patterns": ["hello", "hi"],
+                        }
+                    ),
+                    output,
+                )
+                contains_ok, _, _ = score_case(
+                    _case(
+                        {
+                            "type": "contains_any",
+                            "substrings": ["hello", "hi"],
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(any_ok, contains_ok)
+
+    def test_agrees_with_regex_on_a_single_pattern(self):
+        # One pattern is the same check as regex: same verdict on a
+        # match and on a miss.
+        for output in ("item 42", "no digits here"):
+            with self.subTest(output=output):
+                any_ok, _, any_score = score_case(
+                    _case({"type": "regex_any", "patterns": [r"\d+"]}),
+                    output,
+                )
+                regex_ok, _, regex_score = score_case(
+                    _case({"type": "regex", "pattern": r"\d+"}),
+                    output,
+                )
+                self.assertEqual(any_ok, regex_ok)
+                self.assertEqual(any_score, regex_score)
+
+
 class TestWordCountScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         ok, detail, score = score_case(

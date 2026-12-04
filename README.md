@@ -15,8 +15,8 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Forty scorers: exact match, substring, contains-all,
-  contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-count,
+- Forty-two scorers: exact match, substring, contains-all,
+  contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
   numeric range, JSON-path count, JSON-path existence, JSON
   subset, JSON equality, fuzzy similarity, levenshtein similarity, starts with, ends with, one of,
@@ -105,6 +105,7 @@ detail; the run continues with the remaining cases.
 | `count` | `{"substring": "step", "min": 2, "max": 3}` | output contains the substring a bounded number of times (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `regex` | `{"pattern": "^\\d+$"}` | the regex matches anywhere in the output (optional `"ignore_case": true` for a case-insensitive match) |
 | `regex_count` | `{"pattern": "\\d+", "min": 2, "max": 3}` | the regex matches a bounded number of times (at least one of `min`/`max` required; optional `"ignore_case": true`) |
+| `regex_any` | `{"patterns": ["^\\d+$", "yes\|no"]}` | at least one of the listed regexes matches anywhere in the output (empty list fails; optional `"ignore_case": true`) |
 | `word_count` | `{"min": 10, "max": 50}` | the output has a bounded number of words (at least one of `min`/`max` required) |
 | `unique_words` | `{"min": 5, "max": 20}` | the output has a bounded number of distinct words (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `sentence_count` | `{"min": 2, "max": 5}` | the output has a bounded number of sentences (at least one of `min`/`max` required) |
@@ -139,12 +140,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all forty-one with an example spec and a one-line
+prints all forty-two with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (41):
+# Scorers (42):
 #   exact                     {"type": "exact", "expected": "19"}  output equals the expected string
 #   avg_word_length           {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance      {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
@@ -152,6 +153,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_length          {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
 #   json_path_exists          {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
 #   keyword_order             {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
+#   regex_any                 {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
 #   judge                     {"type": "judge", "judge": "stub", "rubric": {"criteria": [{"name": "mentions hello", "must_mention": ["hello"]}]}}  a judge scores the output against a rubric
 ```
 
@@ -455,6 +457,26 @@ invalid regex, a non-integer or negative bound, `min` above
 `max`, or neither bound given is a scorer error. It accepts an
 optional `"ignore_case": true`, matching with `re.IGNORECASE` like
 `regex` and `contains_regex`.
+
+The `regex_any` scorer is the regex counterpart of `contains_any`:
+where that scorer requires one of several literal substrings to
+appear, this one requires one of several patterns to match anywhere
+in the output — an answer that may give a date as `2027-01-09` or
+as `Jan 9`, a verdict that may be `yes` or `no`, a code snippet that
+may use either of two spellings. It passes when at least one listed
+pattern matches, so a single pattern is the same check as `regex`.
+It is all-or-nothing like `contains_any`: 1.0 on a match, 0.0
+otherwise, and an empty `patterns` list fails, because no listed
+pattern can match. Every pattern is compiled up front, so an
+invalid regex is a scorer error even when an earlier pattern
+already matched, and a non-string pattern is one too, like
+`contains_regex`. It accepts an optional `"ignore_case": true`,
+matching with `re.IGNORECASE` like `regex`, `contains_regex`, and
+`regex_count`. A missing `patterns`, a non-list `patterns`, or a
+non-boolean `ignore_case` is a scorer error. The same output
+scored the same way agrees with `contains_any` when the patterns
+are literal substrings, and with `regex` on a single pattern —
+both consistency checks are pinned in the tests.
 
 The `word_count` scorer is the word-count counterpart of `length`
 with `"unit": "words"`: it passes when the output has a bounded
@@ -944,12 +966,12 @@ error too. It is all-or-nothing: 1.0 on a match, 0.0 otherwise.
 
 The `exact` scorer and the eight string scorers — `contains`, `contains_all`,
 `contains_any`, `not_contains`, `count`, `starts_with`, `ends_with`, `one_of` — and the
-`fuzzy`, `levenshtein`, `regex`, `regex_count`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
+`fuzzy`, `levenshtein`, `regex`, `regex_count`, `regex_any`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
 `{"type": "exact", "expected": "Hello", "ignore_case": true}`.
 When set, the expected strings and the output are case-folded
 (`str.casefold`, so non-ASCII case pairs compare equal too) before
-comparing — `regex` and `contains_regex` match with `re.IGNORECASE` instead — so `"Hello"`
+comparing — `regex`, `contains_regex`, `regex_count`, and `regex_any` match with `re.IGNORECASE` instead — so `"Hello"`
 matches `"hello"` and a forbidden phrase
 fails `not_contains` in any casing. Scores and partial credit are
 unchanged — a `contains_all` case that finds 3 of 4 substrings in
@@ -2604,3 +2626,12 @@ make demo    # run both example suites through the CLI
   agrees with `json_path_count` on a list and with `length` on a
   bare string — both consistency checks pinned in tests.~~ (done in
   v0.75.0)
+- ~~`regex_any` scorer: the regex counterpart of `contains_any` —
+  it checks that at least one of several listed patterns matches
+  anywhere in the output, e.g. a date that may be `2027-01-09` or
+  `Jan 9`, a verdict that may be `yes` or `no`, with an empty list
+  failing, an optional `"ignore_case": true`, and a missing or
+  non-list `patterns`, a non-string pattern, or an invalid regex
+  rejected as a scorer error. It agrees with `contains_any` on
+  literal patterns and with `regex` on a single pattern — both
+  consistency checks pinned in tests.~~ (done in v0.76.0)

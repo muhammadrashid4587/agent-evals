@@ -27,6 +27,7 @@ EXPECTED_TYPES = [
     "count",
     "regex",
     "regex_count",
+    "regex_any",
     "word_count",
     "unique_words",
     "sentence_count",
@@ -114,7 +115,7 @@ class TestListScorersCli(unittest.TestCase):
     def test_lists_scorers_with_no_suite_and_no_agent(self):
         code, out = self._run(["--list-scorers"])
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (41):", out)
+        self.assertIn("Scorers (42):", out)
         for kind in EXPECTED_TYPES:
             self.assertIn(kind, out)
         self.assertIn('"type": "exact"', out)
@@ -133,6 +134,11 @@ class TestListScorersCli(unittest.TestCase):
         self.assertIn(
             "the output has a bounded number of syllables", out
         )
+        self.assertIn('"type": "regex_any"', out)
+        self.assertIn(
+            "at least one of the listed regexes matches anywhere in the output",
+            out,
+        )
 
     def test_list_scorers_never_imports_an_agent(self):
         # A bogus agent spec must not matter: listing never loads it.
@@ -140,7 +146,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--agent", "does.not.exist:agent"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (41):", out)
+        self.assertIn("Scorers (42):", out)
 
     def test_list_scorers_never_reads_a_suite(self):
         # A nonexistent suite path must not matter either: listing
@@ -149,7 +155,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--suite", "does/not/exist.json"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (41):", out)
+        self.assertIn("Scorers (42):", out)
 
     def test_suite_still_required_without_list_scorers(self):
         with self.assertRaises(SystemExit) as caught:
