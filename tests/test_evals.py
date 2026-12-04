@@ -734,6 +734,174 @@ class TestRegexAnyScorer(unittest.TestCase):
                 self.assertEqual(any_score, regex_score)
 
 
+class TestRegexAllScorer(unittest.TestCase):
+    def test_one_pattern_missing_fails_with_partial_credit(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "regex_all",
+                    "patterns": [r"^\d+$", "yes|no"],
+                }
+            ),
+            "42",
+        )
+        # Only the first pattern matches "42", so this fails with
+        # partial credit 0.5; the all-match case is below.
+        self.assertFalse(ok)
+        self.assertIn("patterns did not match: 'yes|no'", detail)
+        self.assertEqual(score, 0.5)
+
+    def test_every_pattern_matches(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "regex_all",
+                    "patterns": [r"\d+", "yes|no"],
+                }
+            ),
+            "the answer is 42, yes",
+        )
+        self.assertTrue(ok)
+        self.assertIn("all patterns matched", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_partial_credit_is_fraction_matched(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "regex_all",
+                    "patterns": [r"\d+", r"yes|no", r"hello"],
+                }
+            ),
+            "the answer is 42, yes",
+        )
+        self.assertFalse(ok)
+        self.assertIn("patterns did not match: 'hello'", detail)
+        self.assertAlmostEqual(score, 2 / 3)
+
+    def test_none_match_fails_with_zero(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "regex_all",
+                    "patterns": [r"^\d+$", "yes|no"],
+                }
+            ),
+            "maybe",
+        )
+        self.assertFalse(ok)
+        self.assertIn("patterns did not match", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_list_passes_vacuously(self):
+        ok, detail, score = score_case(
+            _case({"type": "regex_all", "patterns": []}), "anything"
+        )
+        self.assertTrue(ok)
+        self.assertIn("all patterns matched", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "regex_all",
+                    "patterns": [r"yes|no", r"\d+"],
+                    "ignore_case": True,
+                }
+            ),
+            "the answer is 42, YES",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_patterns_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "regex_all"}), "hello")
+
+    def test_non_list_patterns_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "regex_all", "patterns": r"^\d+$"}), "42"
+            )
+
+    def test_non_string_pattern_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "regex_all", "patterns": [r"\d+", 42]}), "42"
+            )
+
+    def test_invalid_regex_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "regex_all", "patterns": [r"(["]}), "hello"
+            )
+
+    def test_invalid_regex_raises_even_after_a_miss(self):
+        # Every pattern is compiled up front, so a bad pattern is a
+        # scorer error even when an earlier pattern already failed.
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "regex_all", "patterns": [r"\d+", r"(["]}),
+                "no digits here",
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "regex_all",
+                        "patterns": [r"x"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                "x",
+            )
+
+    def test_agrees_with_contains_all_on_literal_patterns(self):
+        # Literal patterns are plain substrings: regex_all and
+        # contains_all give the same verdict either way.
+        for output in ("say hi", "goodbye"):
+            with self.subTest(output=output):
+                all_ok, _, all_score = score_case(
+                    _case(
+                        {
+                            "type": "regex_all",
+                            "patterns": ["hello", "hi"],
+                        }
+                    ),
+                    output,
+                )
+                contains_ok, _, contains_score = score_case(
+                    _case(
+                        {
+                            "type": "contains_all",
+                            "substrings": ["hello", "hi"],
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(all_ok, contains_ok)
+                self.assertEqual(all_score, contains_score)
+
+    def test_agrees_with_regex_on_a_single_pattern(self):
+        # One pattern is the same check as regex: same verdict on a
+        # match and on a miss.
+        for output in ("item 42", "no digits here"):
+            with self.subTest(output=output):
+                all_ok, _, all_score = score_case(
+                    _case({"type": "regex_all", "patterns": [r"\d+"]}),
+                    output,
+                )
+                regex_ok, _, regex_score = score_case(
+                    _case({"type": "regex", "pattern": r"\d+"}),
+                    output,
+                )
+                self.assertEqual(all_ok, regex_ok)
+                self.assertEqual(all_score, regex_score)
+
+
 class TestWordCountScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         ok, detail, score = score_case(

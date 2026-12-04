@@ -1154,6 +1154,56 @@ def score_regex_any(
     )
 
 
+def score_regex_all(
+    output: str, patterns: list, ignore_case: bool = False
+) -> tuple:
+    """Pass when every listed regex matches anywhere in the output.
+
+    The regex counterpart of ``score_contains_all``: where that scorer
+    requires every listed literal substring to appear, this one
+    requires every listed pattern to match — an answer that has to
+    give both a date and a verdict, a code snippet that has to use a
+    required import and a required call, a reply that must name a
+    term and cite a number. An empty list passes vacuously, like
+    ``contains_all``: there is nothing required to be present.
+    Partial credit like ``contains_all``: the score is the fraction
+    of listed patterns that matched, so a case that gets most of the
+    way there still earns most of its weight. A case only counts as
+    passed when every pattern matched (score 1.0). Every pattern is
+    compiled up front, so an invalid regex is a scorer error even
+    when an earlier pattern already failed to match, and a non-string
+    pattern is one too, like ``contains_regex``. With ``ignore_case``,
+    the match is case-insensitive (``re.IGNORECASE``).
+    """
+    flags = re.IGNORECASE if ignore_case else 0
+    compiled = []
+    for pattern in patterns:
+        if not isinstance(pattern, str):
+            raise ValueError(
+                "regex_all scorer requires string 'patterns', "
+                f"got {type(pattern).__name__}"
+            )
+        try:
+            compiled.append((pattern, re.compile(pattern, flags)))
+        except re.error as exc:
+            raise ValueError(f"invalid regex {pattern!r}: {exc}") from exc
+    if not patterns:
+        return True, "all patterns matched", 1.0
+    missing = [
+        pattern for pattern, regex in compiled
+        if regex.search(output) is None
+    ]
+    score = (len(patterns) - len(missing)) / len(patterns)
+    if not missing:
+        return True, "all patterns matched", 1.0
+    return (
+        False,
+        "patterns did not match: "
+        + ", ".join(repr(p) for p in missing),
+        score,
+    )
+
+
 def score_word_count(
     output: str,
     minimum: Optional[int] = None,
@@ -3194,6 +3244,8 @@ SCORER_TYPES = (
      "the regex matches a bounded number of times"),
     ("regex_any", {"patterns": [r"^\d+$", "yes|no"]},
      "at least one of the listed regexes matches anywhere in the output"),
+    ("regex_all", {"patterns": [r"^\d+$", "yes|no"]},
+     "every listed regex matches anywhere in the output"),
     ("word_count", {"min": 10, "max": 50},
      "the output has a bounded number of words"),
     ("unique_words", {"min": 5, "max": 20},
@@ -3287,7 +3339,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_sentence_count``, ``score_avg_sentence_length``,
     ``score_sentence_length_variance``, ``score_avg_word_length``,
     ``score_word_length_variance``, ``score_readability``,
-    ``score_syllable_count``,
+    ``score_syllable_count``, ``score_regex_all``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
     ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, and ``score_judge``). ``judges`` is the registry of judge callables
@@ -3296,14 +3348,14 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``,
     ``ends_with``, ``one_of``) and the ``exact``, ``fuzzy``,
     ``levenshtein``, ``regex``,
-    ``contains_regex``, ``regex_count``, ``regex_any``, ``unique_words``, and
+    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
     ``"ignore_case": true`` in the spec:
     both the expected strings and the output are case-folded before
-    comparing (``regex``, ``contains_regex``, ``regex_count``, and
-    ``regex_any`` match with
+    comparing (``regex``, ``contains_regex``, ``regex_count``,
+    ``regex_any``, and ``regex_all`` match with
     ``re.IGNORECASE``), so
     ``"Hello"`` matches ``"hello"``; scores and partial credit are
     unchanged, and a non-boolean value is a scorer error."""
@@ -3417,6 +3469,15 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         if not isinstance(patterns, list):
             raise ValueError("regex_any scorer requires a 'patterns' list")
         return score_regex_any(
+            output,
+            patterns,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "regex_all":
+        patterns = spec.get("patterns")
+        if not isinstance(patterns, list):
+            raise ValueError("regex_all scorer requires a 'patterns' list")
+        return score_regex_all(
             output,
             patterns,
             _as_bool_option(spec, "ignore_case", kind),
