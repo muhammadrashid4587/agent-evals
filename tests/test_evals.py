@@ -8549,6 +8549,351 @@ class TestJsonPathFuzzyScorer(unittest.TestCase):
                 self.assertEqual(path_score, equals_score)
 
 
+class TestJsonPathLevenshteinScorer(unittest.TestCase):
+    def test_exact_match_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.message",
+                    "expected": "hello world",
+                }
+            ),
+            '{"message": "hello world"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("levenshtein distance 0", detail)
+        self.assertIn("$.message", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_near_miss_passes_with_partial_credit(self):
+        # Like levenshtein: the score is the similarity itself.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.message",
+                    "expected": "hello world",
+                }
+            ),
+            '{"message": "hello worlds"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("levenshtein distance 1", detail)
+        self.assertIn("similarity 0.92", detail)
+        self.assertAlmostEqual(score, 11 / 12)
+
+    def test_dissimilar_value_fails_with_similarity_score(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.message",
+                    "expected": "hello world",
+                }
+            ),
+            '{"message": "goodbye world"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("levenshtein distance 7", detail)
+        self.assertIn("similarity 0.46", detail)
+        self.assertAlmostEqual(score, 6 / 13)
+
+    def test_threshold_is_respected(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.message",
+                    "expected": "hello world",
+                    "threshold": 0.9,
+                }
+            ),
+            '{"message": "hello worlds"}',
+        )
+        self.assertTrue(ok)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.message",
+                    "expected": "hello world",
+                    "threshold": 0.95,
+                }
+            ),
+            '{"message": "hello worlds"}',
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 11 / 12)
+
+    def test_threshold_out_of_range_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_levenshtein",
+                        "path": "$.message",
+                        "expected": "hello world",
+                        "threshold": 1.5,
+                    }
+                ),
+                '{"message": "hello world"}',
+            )
+
+    def test_non_numeric_threshold_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_levenshtein",
+                        "path": "$.message",
+                        "expected": "hello world",
+                        "threshold": "high",
+                    }
+                ),
+                '{"message": "hello world"}',
+            )
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.message",
+                    "expected": "hello world",
+                    "ignore_case": True,
+                }
+            ),
+            '{"message": "HELLO WORLD"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_case_matters_without_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.message",
+                    "expected": "hello world",
+                }
+            ),
+            '{"message": "HELLO WORLD"}',
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 1 / 11)
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_levenshtein",
+                        "path": "$.message",
+                        "expected": "hello",
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_empty_expected_matches_only_empty_value(self):
+        # Like levenshtein: two empty strings match at 1.0, and an
+        # empty string against a non-empty one scores 0.0.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.message",
+                    "expected": "",
+                }
+            ),
+            '{"message": ""}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.message",
+                    "expected": "",
+                }
+            ),
+            '{"message": "hello"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_surrounding_whitespace_ignored(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.message",
+                    "expected": "hello world",
+                }
+            ),
+            '{"message": "  hello world  \\n"}',
+        )
+        self.assertTrue(ok)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "items[0].name",
+                    "expected": "USR-1234",
+                }
+            ),
+            '{"items": [{"name": "USR-1234"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.message",
+                    "expected": "hello",
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.missing",
+                    "expected": "hello",
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 is not close to "42": only a string has
+        # text to compare.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_levenshtein",
+                    "path": "$.v",
+                    "expected": "42",
+                }
+            ),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_levenshtein", "expected": "hello"}),
+                '{"message": "hello"}',
+            )
+
+    def test_missing_expected_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_levenshtein", "path": "$.message"}),
+                '{"message": "hello"}',
+            )
+
+    def test_non_string_expected_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_levenshtein",
+                        "path": "$.message",
+                        "expected": 42,
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_levenshtein",
+                        "path": "$.a..b",
+                        "expected": "hello",
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_levenshtein_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # levenshtein on the bare string — pass, fail, and score.
+        for value, expected in (
+            ("hello world", "hello world"),
+            ("hello worlds", "hello world"),
+            ("goodbye world", "hello world"),
+            ("say hello world", "hello world"),
+        ):
+            with self.subTest(value=value):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_levenshtein",
+                            "path": "$.message",
+                            "expected": expected,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "levenshtein", "expected": expected}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+    def test_agrees_with_json_path_on_exact_match(self):
+        # An exact match is the same check as json_path given
+        # that value as expected.
+        for value in ("hello", "hello world"):
+            with self.subTest(value=value):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_levenshtein",
+                            "path": "$.message",
+                            "expected": value,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                equals_ok, _, equals_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path",
+                            "path": "$.message",
+                            "expected": value,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                self.assertEqual(path_ok, equals_ok)
+                self.assertEqual(path_score, equals_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
