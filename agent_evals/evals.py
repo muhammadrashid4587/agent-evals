@@ -3447,6 +3447,67 @@ def score_json_path_ends_with(
     return passed, f"{detail} at {path}", score
 
 
+def score_json_path_fuzzy(
+    output: str,
+    path: str,
+    expected: Any,
+    threshold: float = 0.8,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON is close
+    enough to an expected string.
+
+    The fuzzy counterpart of ``score_json_path``: where that scorer
+    checks that the value at a path equals an expected value,
+    ``json_path_fuzzy`` checks that a string at a path is similar
+    enough to an expected string — an agent that has to return a
+    message rephrasing "hello world", a summary that should read
+    close to a reference answer, a title that may differ by a word.
+    Similarity is :class:`difflib.SequenceMatcher`'s ratio on the
+    stripped strings, like ``fuzzy`` — deterministic, standard
+    library only, no model — and the case passes when the ratio
+    reaches ``threshold`` (default 0.8), which must be in [0, 1].
+    The path is the same dotted language ``json_path`` uses
+    (optional ``$`` prefix, ``[n]`` array indices), so ``$.message``
+    and ``items[0].name`` both work. An output that is not valid
+    JSON fails with a score of 0.0, a missing key or index fails the
+    same way, and a value at the path that is not a string — a
+    number, a bool, null, an object — fails too, because only a
+    string has text to compare, so a number ``42`` is not similar
+    to ``"42"`` even though its string form would be. A malformed
+    path, a missing or non-string ``expected``, a non-numeric
+    ``threshold``, or a ``threshold`` outside [0, 1] is a scorer
+    error, like ``contains_regex``. With ``ignore_case``, both
+    strings are case-folded before the ratio is computed, like
+    ``fuzzy``. It gives partial credit like ``fuzzy``: the score is
+    the ratio itself, so a near miss still earns most of its weight.
+    An exact match is a ratio of 1.0; an empty ``expected`` only
+    matches an empty value at the path.
+    """
+    if not isinstance(expected, str):
+        raise ValueError(
+            "json_path_fuzzy scorer requires a string 'expected', "
+            f"got {type(expected).__name__}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    passed, detail, score = score_fuzzy(extracted, expected, threshold, ignore_case)
+    return passed, f"{detail} at {path}", score
+
+
 def _count_leaves(value: Any) -> int:
     """Count the scalar leaves in an expected JSON value: one per
     scalar, the sum of the elements for a list, the sum of the values
@@ -3916,6 +3977,8 @@ SCORER_TYPES = (
      "the string at the JSON path starts with the prefix"),
     ("json_path_ends_with", {"path": "$.message", "suffix": "is 42"},
      "the string at the JSON path ends with the suffix"),
+    ("json_path_fuzzy", {"path": "$.message", "expected": "hello world", "threshold": 0.8},
+     "the string at the JSON path is similar enough to the expected string"),
     ("json_subset", {"expected": {"status": "ok", "total": 42}},
      "the output JSON contains every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
@@ -4537,6 +4600,20 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             output,
             str(spec["path"]),
             spec["suffix"],
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_fuzzy":
+        if "path" not in spec:
+            raise ValueError("json_path_fuzzy scorer requires a 'path'")
+        if "expected" not in spec:
+            raise ValueError(
+                "json_path_fuzzy scorer requires an 'expected' value"
+            )
+        return score_json_path_fuzzy(
+            output,
+            str(spec["path"]),
+            spec["expected"],
+            float(spec.get("threshold", 0.8)),
             _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "json_subset":
