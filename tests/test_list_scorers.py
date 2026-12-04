@@ -143,7 +143,7 @@ class TestListScorersCli(unittest.TestCase):
         )
         self.assertIn('"type": "json_path_not_regex"', out)
         self.assertIn(
-            "the string at the JSON path does not match the regex",
+            "the string at the JSON path matches none of the listed regexes",
             out,
         )
         self.assertIn('"type": "json_path_contains"', out)

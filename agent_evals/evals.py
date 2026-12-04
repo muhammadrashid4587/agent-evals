@@ -2901,43 +2901,51 @@ def score_json_path_regex(
 def score_json_path_not_regex(
     output: str,
     path: str,
-    pattern: Any,
+    patterns: list,
     ignore_case: bool = False,
 ) -> tuple:
-    """Pass when the string at ``path`` in the output JSON does not match a regex.
+    """Pass when the string at ``path`` in the output JSON matches none of the listed regexes.
 
     The not-regex counterpart of ``score_json_path_regex``: where that
     scorer checks that a string at a path matches a pattern, this one
-    checks that a string at a path matches no pattern — an agent that
-    has to return a message that must not look like an error code, a
-    status field that must not read ``fail`` or ``error``, a summary
-    that must not contain a forbidden token shape. The pattern matches
-    anywhere in the string, like ``regex`` (``re.search``), so
-    ``^USR-\\d+$`` anchors the whole value while ``\\d+`` only needs
-    digits somewhere in it. The path is the same dotted language
-    ``json_path`` uses (optional ``$`` prefix, ``[n]`` array
-    indices), so ``$.result.id`` and ``items[0].name`` both work. An
-    output that is not valid JSON fails with a score of 0.0, a missing
-    key or index fails the same way, and a value at the path that is
-    not a string — a number, a bool, null, an object — fails too,
-    because only a string has text to match (a number ``42`` does not
-    match ``^\\d+$``). A malformed path, a missing or non-string
-    ``pattern``, or an invalid regex is a scorer error, like
-    ``contains_regex``. With ``ignore_case``, the match is
-    case-insensitive (``re.IGNORECASE``). The score is
-    all-or-nothing, like ``regex``: 1.0 when the pattern does not
-    match, 0.0 when it does.
+    checks that a string at a path matches none of several patterns —
+    an agent that has to return a message that must not look like an
+    error code, a status field that must not read ``fail`` or
+    ``error``, a summary that must not contain a forbidden token
+    shape. The patterns match anywhere in the string, like
+    ``regex_all`` (``re.search``), so ``^USR-\\d+$`` anchors the whole
+    value while ``\\d+`` only needs digits somewhere in it. The path
+    is the same dotted language ``json_path`` uses (optional ``$``
+    prefix, ``[n]`` array indices), so ``$.result.id`` and
+    ``items[0].name`` both work. An output that is not valid JSON
+    fails with a score of 0.0, a missing key or index fails the same
+    way, and a value at the path that is not a string — a number, a
+    bool, null, an object — fails too, because only a string has text
+    to match (a number ``42`` does not match ``^\\d+$``). An empty
+    ``patterns`` list passes vacuously, like ``regex_all``: there is
+    nothing forbidden to find. Partial credit like ``not_contains``:
+    the score is the fraction of listed patterns that did not match,
+    so a value that trips one of four forbidden patterns still earns
+    most of its weight. A case only counts as passed when no listed
+    pattern matched (score 1.0). Every pattern is compiled up front,
+    so an invalid regex is a scorer error even when an earlier
+    pattern already matched, and a non-string pattern is one too,
+    like ``contains_regex``. A malformed path is a scorer error too.
+    With ``ignore_case``, the match is case-insensitive
+    (``re.IGNORECASE``).
     """
-    if not isinstance(pattern, str):
-        raise ValueError(
-            "json_path_not_regex scorer requires a string 'pattern', "
-            f"got {type(pattern).__name__}"
-        )
     flags = re.IGNORECASE if ignore_case else 0
-    try:
-        compiled = re.compile(pattern, flags)
-    except re.error as exc:
-        raise ValueError(f"invalid regex {pattern!r}: {exc}") from exc
+    compiled = []
+    for pattern in patterns:
+        if not isinstance(pattern, str):
+            raise ValueError(
+                "json_path_not_regex scorer requires string 'patterns', "
+                f"got {type(pattern).__name__}"
+            )
+        try:
+            compiled.append((pattern, re.compile(pattern, flags)))
+        except re.error as exc:
+            raise ValueError(f"invalid regex {pattern!r}: {exc}") from exc
     try:
         value = json.loads(output)
     except json.JSONDecodeError as exc:
@@ -2953,10 +2961,21 @@ def score_json_path_not_regex(
             f"got {type(extracted).__name__}",
             0.0,
         )
-    if compiled.search(extracted) is not None:
-        return False, f"pattern {pattern!r} matched at {path}", 0.0
-    return True, f"pattern {pattern!r} did not match at {path}", 1.0
-
+    if not patterns:
+        return True, f"no patterns matched at {path}", 1.0
+    matched = [
+        pattern for pattern, regex in compiled
+        if regex.search(extracted) is not None
+    ]
+    score = (len(patterns) - len(matched)) / len(patterns)
+    if not matched:
+        return True, f"no patterns matched at {path}", 1.0
+    return (
+        False,
+        "patterns matched at "
+        f"{path}: " + ", ".join(repr(p) for p in matched),
+        score,
+    )
 
 def score_json_path_contains(
     output: str,
@@ -3672,8 +3691,8 @@ SCORER_TYPES = (
      "the value at the JSON path exists"),
     ("json_path_regex", {"path": "$.result.id", "pattern": r"^USR-\d+$"},
      "the string at the JSON path matches the regex"),
-    ("json_path_not_regex", {"path": "$.message", "pattern": r"error|fail"},
-     "the string at the JSON path does not match the regex"),
+    ("json_path_not_regex", {"path": "$.message", "patterns": [r"error", r"fail"]},
+     "the string at the JSON path matches none of the listed regexes"),
     ("json_path_contains", {"path": "$.message", "substring": "hello"},
      "the string at the JSON path contains the substring"),
     ("json_path_not_contains", {"path": "$.message", "substrings": ["as an AI", "sorry"]},
@@ -4183,14 +4202,15 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     if kind == "json_path_not_regex":
         if "path" not in spec:
             raise ValueError("json_path_not_regex scorer requires a 'path'")
-        if "pattern" not in spec:
+        patterns = spec.get("patterns")
+        if not isinstance(patterns, list):
             raise ValueError(
-                "json_path_not_regex scorer requires a 'pattern'"
+                "json_path_not_regex scorer requires a 'patterns' list"
             )
         return score_json_path_not_regex(
             output,
             str(spec["path"]),
-            spec["pattern"],
+            patterns,
             _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "json_path_contains":

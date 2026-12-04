@@ -131,7 +131,7 @@ detail; the run continues with the remaining cases.
 | `json_path_length` | `{"path": "$.message", "min": 5, "max": 50}` | the length of the value at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_exists` | `{"path": "$.result.id"}` | the value at the JSON path exists (optional `"non_null": true` requires it not be null) |
 | `json_path_regex` | `{"path": "$.result.id", "pattern": "^USR-\\d+$"}` | the string at the JSON path matches the regex (optional `"ignore_case": true`) |
-| `json_path_not_regex` | `{"path": "$.message", "pattern": "error\|fail"}` | the string at the JSON path does not match the regex (optional `"ignore_case": true`) |
+| `json_path_not_regex` | `{"path": "$.message", "patterns": ["error", "fail"]}` | the string at the JSON path matches none of the listed regexes (empty list passes; partial credit is the fraction not matched; optional `"ignore_case": true`) |
 | `json_path_contains` | `{"path": "$.message", "substring": "hello"}` | the string at the JSON path contains the substring (optional `"ignore_case": true`) |
 | `json_path_not_contains` | `{"path": "$.message", "substrings": ["as an AI", "sorry"]}` | the string at the JSON path contains none of the listed substrings (empty list passes; partial credit is the fraction absent; optional `"ignore_case": true`) |
 | `json_path_regex_any` | `{"path": "$.message", "patterns": ["^\\d+$", "yes\|no"]}` | at least one of the listed regexes matches anywhere in the string at the JSON path (empty list fails; optional `"ignore_case": true`) |
@@ -162,7 +162,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_length          {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
 #   json_path_exists          {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
 #   json_path_regex           {"type": "json_path_regex", "path": "$.result.id", "pattern": "^USR-\\d+$"}  the string at the JSON path matches the regex
-#   json_path_not_regex       {"type": "json_path_not_regex", "path": "$.message", "pattern": "error|fail"}  the string at the JSON path does not match the regex
+#   json_path_not_regex       {"type": "json_path_not_regex", "path": "$.message", "patterns": ["error", "fail"]}  the string at the JSON path matches none of the listed regexes
 #   json_path_contains        {"type": "json_path_contains", "path": "$.message", "substring": "hello"}  the string at the JSON path contains the substring
 #   json_path_not_contains    {"type": "json_path_not_contains", "path": "$.message", "substrings": ["as an AI", "sorry"]}  the string at the JSON path contains none of the listed substrings
 #   json_path_regex_any       {"type": "json_path_regex_any", "path": "$.message", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the string at the JSON path
@@ -327,27 +327,31 @@ are pinned in the tests.
 The `json_path_not_regex` scorer is the not-regex counterpart of
 `json_path_regex`: where that scorer checks that a string at a path
 matches a pattern, `json_path_not_regex` checks that a string at a
-path matches no pattern — an agent that has to return a message that
-must not look like an error code, a status field that must not read
-`fail` or `error`, a summary that must not contain a forbidden token
-shape. The pattern matches anywhere in the string, like `regex`, so
-`^USR-\d+$` anchors the whole value while `\d+` only needs digits
-somewhere in it. It uses the same path language, so `$.message` and
-`items[0].name` both work, and the same failure modes: an output
-that is not valid JSON fails with a score of 0.0, a missing key or
-index fails the same way, and a value at the path that is not a
-string — a number, a bool, null, an object — fails too, because only
-a string has text to match, so a number `42` does not match `^\d+$`
-even though its string form would. It accepts an optional
-`"ignore_case": true`, matching with `re.IGNORECASE` like `regex`.
-The score is all-or-nothing, like `regex`: 1.0 when the pattern does
-not match, 0.0 when it does. A missing `path` or `pattern`, a
-non-string `pattern`, an invalid regex, or a malformed path is a
-scorer error. The same string scored the same way passes exactly
-when `json_path_regex` with the same pattern fails — and a literal
-pattern matching the whole value passes exactly when `json_path`
-given that value as expected fails — both consistency checks are
-pinned in the tests.
+path matches none of the listed regexes — an agent that has to
+return a message that must not look like an error code, a status
+field that must not read `fail` or `error`, a summary that must not
+contain a forbidden token shape. The patterns match anywhere in the
+string, like `regex_all`, so `^USR-\d+$` anchors the whole value
+while `\d+` only needs digits somewhere in it. It uses the same
+path language, so `$.message` and `items[0].name` both work, and
+the same failure modes: an output that is not valid JSON fails with
+a score of 0.0, a missing key or index fails the same way, and a
+value at the path that is not a string — a number, a bool, null, an
+object — fails too, because only a string has text to match, so a
+number `42` does not match `^\d+$` even though its string form
+would. It accepts an optional `"ignore_case": true`, matching with
+`re.IGNORECASE` like `regex`. Partial credit like `not_contains`:
+the score is the fraction of listed patterns that did not match, so
+a value that trips one of four forbidden patterns still earns most
+of its weight, and a case only counts as passed when no listed
+pattern matched (score 1.0). An empty `patterns` list passes
+vacuously: there is nothing forbidden to find. A missing `path` or
+`patterns`, a non-list `patterns`, a non-string element of it, an
+invalid regex, or a malformed path is a scorer error. The same
+string scored the same way passes exactly when `json_path_regex`
+with the same single pattern fails — and its score is the
+complement of `json_path_regex_all` with the same patterns — both
+consistency checks are pinned in the tests.
 
 The `json_path_contains` scorer is the substring counterpart of
 `json_path`: where that scorer checks that the value at a path
@@ -2947,6 +2951,11 @@ make demo    # run both example suites through the CLI
   passes exactly when `json_path` given that value as expected
   fails — both consistency checks pinned in tests.~~ (done in
   v0.82.0)
+- ~~`json_path_not_regex` now takes a `patterns` list instead of a
+  single `pattern`: it passes when the string at the path matches
+  none of the listed regexes, with partial credit as the fraction
+  not matched and an empty list passing vacuously, like
+  `not_contains`.~~ (done in v0.83.0)
 - `json_path_one_of` scorer: the one-of counterpart of `json_path`
   — it checks that the value at a JSON path equals one of a listed
   set of values, e.g. a status that must read `ok`, `done`, or
