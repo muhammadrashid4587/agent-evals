@@ -4479,6 +4479,344 @@ class TestJsonPathCountScorer(unittest.TestCase):
             self.assertEqual(score, 1.0)
 
 
+class TestJsonPathLengthScorer(unittest.TestCase):
+    def test_string_in_range_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "$.message",
+                    "min": 5,
+                    "max": 50,
+                }
+            ),
+            '{"message": "hello world"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.message", detail)
+        self.assertIn("11", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_list_length_passes(self):
+        # A list measures its item count, like json_path_count.
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "$.items",
+                    "min": 2,
+                    "max": 5,
+                }
+            ),
+            '{"items": [1, 2, 3]}',
+        )
+        self.assertTrue(ok)
+
+    def test_object_key_length_passes(self):
+        # A dict measures its key count: three keys is a length of 3.
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "$.config",
+                    "min": 3,
+                    "max": 3,
+                }
+            ),
+            '{"config": {"a": 1, "b": 2, "c": 3}}',
+        )
+        self.assertTrue(ok)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "results[0].title",
+                    "min": 1,
+                    "max": 10,
+                }
+            ),
+            '{"results": [{"title": "hello"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_empty_string_counts_zero(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_length", "path": "$.message", "min": 0}),
+            '{"message": ""}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_below_min_partial_credit(self):
+        # Below the minimum the score is n / min, the count
+        # convention: 2 characters against a floor of 4 scores 0.5.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "$.message",
+                    "min": 4,
+                    "max": 6,
+                }
+            ),
+            '{"message": "hi"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("below minimum", detail)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_above_max_partial_credit(self):
+        # Above the maximum the score falls linearly to 0 at twice
+        # the maximum: 6 characters against a ceiling of 5 scores 0.8.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "$.message",
+                    "min": 1,
+                    "max": 5,
+                }
+            ),
+            '{"message": "abcdef"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("above maximum", detail)
+        self.assertAlmostEqual(score, 0.8)
+
+    def test_far_above_max_scores_zero(self):
+        _, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "$.message",
+                    "min": 1,
+                    "max": 5,
+                }
+            ),
+            '{"message": "0123456789"}',
+        )
+        self.assertEqual(score, 0.0)
+
+    def test_single_bound_floor(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_length", "path": "$.message", "min": 2}),
+            '{"message": "hello"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        _, _, score = score_case(
+            _case({"type": "json_path_length", "path": "$.message", "min": 4}),
+            '{"message": "hi"}',
+        )
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_single_bound_ceiling(self):
+        ok, _, _ = score_case(
+            _case({"type": "json_path_length", "path": "$.message", "max": 3}),
+            '{"message": "a"}',
+        )
+        self.assertTrue(ok)
+        _, _, score = score_case(
+            _case({"type": "json_path_length", "path": "$.message", "max": 3}),
+            '{"message": "abcd"}',
+        )
+        self.assertAlmostEqual(score, 2 / 3)
+
+    def test_max_zero_forbids(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_length", "path": "$.message", "max": 0}),
+            '{"message": "x"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_equals_max_is_exact_length(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "$.message",
+                    "min": 5,
+                    "max": 5,
+                }
+            ),
+            '{"message": "hello"}',
+        )
+        self.assertTrue(ok)
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "$.message",
+                    "min": 5,
+                    "max": 5,
+                }
+            ),
+            '{"message": "hi"}',
+        )
+        self.assertFalse(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_path_length", "path": "$.message", "min": 0}),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_path_length", "path": "$.missing", "min": 0}),
+            '{"message": "hi"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_scalar_value_fails(self):
+        # A number, a bool, and null have no length to measure, so
+        # they fail the same way a missing key does.
+        for output in (
+            '{"v": 42}',
+            '{"v": true}',
+            '{"v": null}',
+        ):
+            ok, detail, score = score_case(
+                _case({"type": "json_path_length", "path": "$.v", "min": 0}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("string, list or object", detail)
+            self.assertEqual(score, 0.0)
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_length", "path": "$.a..b", "min": 0}
+                ),
+                '{"a": {}}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_length", "path": "$.message"}),
+                '{"message": "hi"}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_length",
+                        "path": "$.message",
+                        "min": 5,
+                        "max": 2,
+                    }
+                ),
+                '{"message": "hi"}',
+            )
+
+    def test_non_integer_bound_raises(self):
+        for bad in ("low", 2.5, True):
+            with self.assertRaises(ValueError):
+                score_case(
+                    _case(
+                        {
+                            "type": "json_path_length",
+                            "path": "$.message",
+                            "min": bad,
+                        }
+                    ),
+                    '{"message": "hi"}',
+                )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_length", "path": "$.message", "min": -1}
+                ),
+                '{"message": "hi"}',
+            )
+
+    def test_integral_float_bound_accepted(self):
+        # _as_length_bound accepts an integral float, like the
+        # other count-style scorers.
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "$.message",
+                    "min": 2.0,
+                    "max": 5.0,
+                }
+            ),
+            '{"message": "hey"}',
+        )
+        self.assertTrue(ok)
+
+    def test_agrees_with_count_on_containers(self):
+        # The same length scored the same way: json_path_length on
+        # a list and json_path_count on the same list must give the
+        # same verdict and partial credit — 2 items against a floor
+        # of 4 is 0.5 either way.
+        lengthed = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "$.items",
+                    "min": 4,
+                    "max": 6,
+                }
+            ),
+            '{"items": [1, 2]}',
+        )
+        counted = score_case(
+            _case(
+                {
+                    "type": "json_path_count",
+                    "path": "$.items",
+                    "min": 4,
+                    "max": 6,
+                }
+            ),
+            '{"items": [1, 2]}',
+        )
+        self.assertEqual(lengthed[0], counted[0])
+        self.assertAlmostEqual(lengthed[2], counted[2])
+
+    def test_agrees_with_length_on_strings(self):
+        # The same string scored the same way: json_path_length on
+        # the JSON value and length on the bare string must give the
+        # same verdict and partial credit — 2 characters against a
+        # floor of 4 is 0.5 either way.
+        lengthed = score_case(
+            _case(
+                {
+                    "type": "json_path_length",
+                    "path": "$.message",
+                    "min": 4,
+                    "max": 6,
+                }
+            ),
+            '{"message": "hi"}',
+        )
+        plain = score_case(
+            _case(
+                {"type": "length", "min_length": 4, "max_length": 6}
+            ),
+            "hi",
+        )
+        self.assertEqual(lengthed[0], plain[0])
+        self.assertAlmostEqual(lengthed[2], plain[2])
+
+
 class TestJsonPathExistsScorer(unittest.TestCase):
     def test_present_key_passes(self):
         ok, detail, score = score_case(

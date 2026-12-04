@@ -124,6 +124,7 @@ detail; the run continues with the remaining cases.
 | `json_path` | `{"path": "$.result.total", "expected": 42}` | the value at the JSON path equals the expected value (optional `tolerance` for numbers) |
 | `json_path_numeric` | `{"path": "$.result.score", "min": 80, "max": 100}` | the number at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `tolerance` widens the band) |
 | `json_path_count` | `{"path": "$.items", "min": 2, "max": 5}` | the number of items at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
+| `json_path_length` | `{"path": "$.message", "min": 5, "max": 50}` | the length of the value at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_exists` | `{"path": "$.result.id"}` | the value at the JSON path exists (optional `"non_null": true` requires it not be null) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
@@ -138,16 +139,17 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all forty with an example spec and a one-line
+prints all forty-one with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (40):
+# Scorers (41):
 #   exact                     {"type": "exact", "expected": "19"}  output equals the expected string
 #   avg_word_length           {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance      {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
 #   json_path_count           {"type": "json_path_count", "path": "$.items", "min": 2, "max": 5}  the number of items at the JSON path falls in a bounded range
+#   json_path_length          {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
 #   json_path_exists          {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
 #   keyword_order             {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
 #   judge                     {"type": "judge", "judge": "stub", "rubric": {"criteria": [{"name": "mentions hello", "must_mention": ["hello"]}]}}  a judge scores the output against a rubric
@@ -229,6 +231,35 @@ error. The same count scored the same way agrees with `count` on
 the bare output — 2 occurrences against a floor of 4 is 0.5 either
 way — and a list and a dict with the same size agree with each
 other — both consistency checks are pinned in the tests.
+
+The `json_path_length` scorer is the length counterpart of
+`json_path_count`: where that scorer counts the items of a list or
+an object at a path, `json_path_length` measures the length of
+whatever sits at the path — the character count for a string, the
+item count for a list, the key count for an object, so a summary
+that has to run 20 to 200 characters, a title that must stay under
+60 characters, and a list that must hold 2 to 5 results are all
+the same check. It uses the same path language, so `$.message`
+and `results[0].title` both work, and the same failure modes: an
+output that is not valid JSON fails with a score of 0.0, a missing
+key or index fails the same way, and a value at the path that is
+not a string, a list, or an object — a number, a bool, null —
+fails too, because a scalar has no length to measure. It passes
+when the length falls in `[min, max]`; at least one bound is
+required, and a missing bound is unbounded on that side, so
+`{"min": 5}` only sets a floor and `{"max": 50}` only sets a
+ceiling, and bounds are non-negative integers because a length is
+a whole number. It gives partial credit like `count`: below the
+minimum the score is `n / min` (0 when the value is empty), above
+the maximum it falls linearly to 0 at twice the maximum, so a
+value just outside the band still earns most of its weight and
+one wildly outside earns nothing; a maximum of 0 gives no partial
+credit above it, so any non-empty value scores 0.0. A non-integer
+or negative bound, `min` above `max`, or neither bound given is a
+scorer error. The same length scored the same way agrees with
+`json_path_count` on a list and with `length` on a bare string —
+2 items against a floor of 4 is 0.5 either way, and so is 2
+characters — both consistency checks are pinned in the tests.
 
 The `json_path_exists` scorer is the existence counterpart of
 `json_path`: where that scorer checks that the value at a path
@@ -2555,3 +2586,21 @@ make demo    # run both example suites through the CLI
   as a scorer error. The same output agrees with `readability` on
   the syllable total, and it can disagree with `word_count` — both
   consistency checks pinned in tests.~~ (done in v0.74.0)
+- ~~`json_path_length` scorer: the length counterpart of
+  `json_path_count` — it checks that the length of the value at a
+  JSON path falls in `[min, max]`, the character count for a
+  string, the item count for a list, the key count for an object,
+  e.g. a summary that has to run 20 to 200 characters or a title
+  that must stay under 60, using the same path language
+  (`$.message`, `results[0].title`), with at least one of
+  `min`/`max` required, non-negative integer bounds, partial credit
+  like `count` (below the minimum the score is `n / min`, above
+  the maximum it falls linearly to 0 at twice the maximum), a
+  maximum of 0 forbidding any non-empty value, an output that is
+  not valid JSON or a missing key scoring 0.0, a number, bool, or
+  null at the path failing because a scalar has no length, and a
+  non-integer, negative, or boolean bound, `min` above `max`, or
+  neither bound given rejected as a scorer error. The same length
+  agrees with `json_path_count` on a list and with `length` on a
+  bare string — both consistency checks pinned in tests.~~ (done in
+  v0.75.0)
