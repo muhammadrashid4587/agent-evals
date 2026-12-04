@@ -7350,6 +7350,279 @@ class TestJsonPathOneOfScorer(unittest.TestCase):
                 self.assertEqual(path_score, bare_score)
 
 
+class TestJsonPathNotOneOfScorer(unittest.TestCase):
+    def test_not_listed_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_one_of",
+                    "path": "$.result.status",
+                    "values": ["failed", "error"],
+                }
+            ),
+            '{"result": {"status": "ok"}}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.result.status", detail)
+        self.assertIn("none of", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_listed_fails_all_or_nothing(self):
+        # Like json_path_one_of: membership is all-or-nothing, no
+        # partial credit for being close to a listed value.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_one_of",
+                    "path": "$.result.status",
+                    "values": ["failed", "error"],
+                }
+            ),
+            '{"result": {"status": "failed"}}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("none of", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_numbers_match_with_tolerance(self):
+        # Numbers use json_path equality: 42 matches a listed 42.0,
+        # and a value within tolerance of a listed number matches —
+        # and so fails this scorer.
+        for output, values, tolerance in (
+            ('{"v": 42}', [42.0], 0.0),
+            ('{"v": 42.05}', [42], 0.1),
+        ):
+            with self.subTest(output=output):
+                spec = {
+                    "type": "json_path_not_one_of",
+                    "path": "$.v",
+                    "values": values,
+                }
+                if tolerance:
+                    spec["tolerance"] = tolerance
+                ok, _, score = score_case(_case(spec), output)
+                self.assertFalse(ok)
+                self.assertEqual(score, 0.0)
+
+    def test_bool_never_matches_int(self):
+        # Like json_path: bool and int stay distinct, so true never
+        # matches a listed 1 — and so passes this scorer.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_one_of",
+                    "path": "$.v",
+                    "values": [1, 0],
+                }
+            ),
+            '{"v": true}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_null_and_nested_values_match(self):
+        # Any JSON value can be a member: null, lists, and objects
+        # compare by deep equality — and so fail this scorer.
+        for output, values in (
+            ('{"v": null}', [None, "ok"]),
+            ('{"v": [1, 2]}', [[1, 2], [3]]),
+            ('{"v": {"a": 1}}', [{"a": 1}]),
+        ):
+            with self.subTest(output=output):
+                ok, _, score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_one_of",
+                            "path": "$.v",
+                            "values": values,
+                        }
+                    ),
+                    output,
+                )
+                self.assertFalse(ok)
+                self.assertEqual(score, 0.0)
+
+    def test_empty_values_passes_vacuously(self):
+        # Like not_contains and not_regex: an empty list passes,
+        # because there is nothing forbidden to match.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_one_of",
+                    "path": "$.v",
+                    "values": [],
+                }
+            ),
+            '{"v": "ok"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_not_one_of",
+                    "path": "items[0].state",
+                    "values": ["failed", "error"],
+                }
+            ),
+            '{"items": [{"state": "closed"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_one_of",
+                    "path": "$.v",
+                    "values": ["failed"],
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_one_of",
+                    "path": "$.missing",
+                    "values": ["failed"],
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_not_one_of", "values": ["failed"]}
+                ),
+                '{"v": "ok"}',
+            )
+
+    def test_missing_values_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_not_one_of", "path": "$.v"}),
+                '{"v": "ok"}',
+            )
+
+    def test_non_list_values_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_one_of",
+                        "path": "$.v",
+                        "values": "failed",
+                    }
+                ),
+                '{"v": "ok"}',
+            )
+
+    def test_bad_tolerance_raises(self):
+        for tolerance in ("0.1", True, -0.5, float("nan")):
+            with self.subTest(tolerance=tolerance):
+                with self.assertRaises(ValueError):
+                    score_case(
+                        _case(
+                            {
+                                "type": "json_path_not_one_of",
+                                "path": "$.v",
+                                "values": [42],
+                                "tolerance": tolerance,
+                            }
+                        ),
+                        '{"v": 42}',
+                    )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_one_of",
+                        "path": "$.a..b",
+                        "values": ["failed"],
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_is_the_negation_of_json_path_one_of(self):
+        # The same value passes exactly when json_path_one_of with
+        # the same values fails, and vice versa.
+        for output in (
+            '{"result": {"status": "ok"}}',
+            '{"result": {"status": "failed"}}',
+            '{"result": {"status": "error"}}',
+        ):
+            with self.subTest(output=output):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_one_of",
+                            "path": "$.result.status",
+                            "values": ["failed", "error"],
+                        }
+                    ),
+                    output,
+                )
+                one_ok, _, one_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_one_of",
+                            "path": "$.result.status",
+                            "values": ["failed", "error"],
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not one_ok)
+                self.assertEqual(not_score, 1.0 - one_score)
+
+    def test_agrees_with_json_path_on_a_single_value(self):
+        # A one-element list is the same check as json_path with
+        # that value as expected, negated.
+        for output in (
+            '{"result": {"status": "ok"}}',
+            '{"result": {"status": "failed"}}',
+        ):
+            with self.subTest(output=output):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_one_of",
+                            "path": "$.result.status",
+                            "values": ["failed"],
+                        }
+                    ),
+                    output,
+                )
+                equals_ok, _, equals_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path",
+                            "path": "$.result.status",
+                            "expected": "failed",
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not equals_ok)
+                self.assertEqual(not_score, 1.0 - equals_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
