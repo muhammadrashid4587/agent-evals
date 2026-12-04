@@ -9185,6 +9185,349 @@ class TestJsonPathWordCountScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathUniqueWordsScorer(unittest.TestCase):
+    def test_within_bounds_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_unique_words",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 3,
+                }
+            ),
+            '{"summary": "one two one"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("unique word count 2", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_boundaries_pass(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_unique_words",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 2,
+                }
+            ),
+            '{"summary": "one two"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_unique_words", "path": "$.summary", "min": 3}
+            ),
+            '{"summary": "one two three four five"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_max_only_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_unique_words", "path": "$.summary", "max": 1}
+            ),
+            '{"summary": "one one one"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_below_minimum_partial_credit(self):
+        # 1 distinct word of a 2 minimum: score falls linearly to 0
+        # at 0 words.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_unique_words", "path": "$.summary", "min": 2}
+            ),
+            '{"summary": "only only only"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("below minimum 2", detail)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_zero_words_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_unique_words", "path": "$.summary", "min": 2}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_above_maximum_partial_credit(self):
+        # 3 distinct words of a 2 maximum: halfway to 2x the max,
+        # so score 0.5.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_unique_words", "path": "$.summary", "max": 2}
+            ),
+            '{"summary": "one two three"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("above maximum 2", detail)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_twice_maximum_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_unique_words", "path": "$.summary", "max": 2}
+            ),
+            '{"summary": "one two three four"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_zero_forbids_any_word(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_unique_words", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_unique_words", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "one word here"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_whitespace_runs_count_as_one_separator(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_unique_words",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 2,
+                }
+            ),
+            '{"summary": "  one   two\\n"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_punctuation_stays_attached(self):
+        # "hello," and "hello" are different tokens, like length's
+        # word unit: this is two distinct words, not one.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_unique_words",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 2,
+                }
+            ),
+            '{"summary": "hello, hello"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_repeated_words_count_once(self):
+        # The distinct count, not the total: "one" three times is
+        # one distinct word, so it fails a minimum of 2.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_unique_words",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 2,
+                }
+            ),
+            '{"summary": "one one one"}',
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_ignore_case_folds_before_deduping(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_unique_words",
+                    "path": "$.summary",
+                    "min": 1,
+                    "max": 1,
+                    "ignore_case": True,
+                }
+            ),
+            '{"summary": "The the THE"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("unique word count 1", detail)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_unique_words",
+                    "path": "$.summary",
+                    "min": 1,
+                    "max": 1,
+                }
+            ),
+            '{"summary": "The the THE"}',
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 0.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_unique_words",
+                    "path": "items[0].title",
+                    "min": 3,
+                    "max": 3,
+                }
+            ),
+            '{"items": [{"title": "one two three"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_unique_words", "path": "$.summary", "min": 2}
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_unique_words", "path": "$.missing", "min": 2}
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 has no distinct-word count: only a string
+        # has words.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_unique_words", "path": "$.v", "min": 1}
+            ),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_unique_words", "min": 2}),
+                '{"summary": "one two"}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_unique_words", "path": "$.summary"}),
+                '{"summary": "one two"}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_unique_words",
+                        "path": "$.summary",
+                        "min": 3,
+                        "max": 1,
+                    }
+                ),
+                '{"summary": "one two"}',
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_unique_words",
+                        "path": "$.summary",
+                        "min": -1,
+                    }
+                ),
+                '{"summary": "one"}',
+            )
+
+    def test_non_integer_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_unique_words",
+                        "path": "$.summary",
+                        "min": 1.5,
+                    }
+                ),
+                '{"summary": "one"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_unique_words",
+                        "path": "$.a..b",
+                        "min": 1,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_unique_words_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # unique_words on the bare string — pass, fail, and score.
+        for value, bounds in (
+            ("hello world", {"min": 2, "max": 3}),
+            ("one two one", {"min": 2, "max": 3}),
+            ("one one one", {"min": 2}),
+            ("", {"min": 1}),
+            ("one two three four five", {"max": 2}),
+            ("The the THE", {"min": 1, "max": 1, "ignore_case": True}),
+            ("The the THE", {"min": 2, "max": 2}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_unique_words",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "unique_words", **bounds}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
