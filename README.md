@@ -15,12 +15,13 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Fifty scorers: exact match, substring, contains-all,
+- Fifty-two scorers: exact match, substring, contains-all,
   contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
   numeric range, JSON-path count, JSON-path existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
-  regex-all, JSON-path one-of, JSON
+  regex-all, JSON-path one-of, JSON-path not-one-of, JSON-path
+  starts-with, JSON
   subset, JSON equality, fuzzy similarity, levenshtein similarity, starts with, ends with, one of,
   length range,
   numeric range, numeric tolerance, and a judge scorer that scores
@@ -138,6 +139,7 @@ detail; the run continues with the remaining cases.
 | `json_path_regex_all` | `{"path": "$.message", "patterns": ["^\\d+$", "yes\|no"]}` | every listed regex matches anywhere in the string at the JSON path (empty list passes; partial credit is the fraction matched; optional `"ignore_case": true`) |
 | `json_path_one_of` | `{"path": "$.result.status", "values": ["ok", "done", "pending"]}` | the value at the JSON path equals one of the listed values (optional `tolerance` for numbers) |
 | `json_path_not_one_of` | `{"path": "$.result.status", "values": ["failed", "error"]}` | the value at the JSON path equals none of the listed values (empty list passes; optional `tolerance` for numbers) |
+| `json_path_starts_with` | `{"path": "$.message", "prefix": "The answer is"}` | the string at the JSON path starts with the prefix (optional `"ignore_case": true`) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
 | `fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is similar enough to the expected string (SequenceMatcher ratio at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
@@ -151,12 +153,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all fifty-one with an example spec and a one-line
+prints all fifty-two with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (51):
+# Scorers (52):
 #   exact                     {"type": "exact", "expected": "19"}  output equals the expected string
 #   avg_word_length           {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance      {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
@@ -171,6 +173,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_regex_all       {"type": "json_path_regex_all", "path": "$.message", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the string at the JSON path
 #   json_path_one_of          {"type": "json_path_one_of", "path": "$.result.status", "values": ["ok", "done", "pending"]}  the value at the JSON path equals one of the listed values
 #   json_path_not_one_of      {"type": "json_path_not_one_of", "path": "$.result.status", "values": ["failed", "error"]}  the value at the JSON path equals none of the listed values
+#   json_path_starts_with     {"type": "json_path_starts_with", "path": "$.message", "prefix": "The answer is"}  the string at the JSON path starts with the prefix
 #   keyword_order             {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
 #   regex_any                 {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
 #   regex_all                 {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
@@ -517,6 +520,34 @@ when `json_path_one_of` with the same values fails, and a
 one-element list is the same check as `json_path` given that value
 as expected, negated — both consistency checks are pinned in the
 tests.
+
+The `json_path_starts_with` scorer is the starts-with counterpart
+of `json_path`: where that scorer checks that the value at a path
+equals an expected value, `json_path_starts_with` checks that a
+string at a path opens with a fixed lead-in — an agent that has to
+return a message starting with `The answer is`, a status field that
+must open with `ok:`, a summary that must lead with a term. It
+compares the stripped value against the stripped prefix, like
+`starts_with`, so leading whitespace in the value does not fail
+the case. It uses the same path language, so `$.message` and
+`items[0].name` both work, and the same failure modes: an output
+that is not valid JSON fails with a score of 0.0, a missing key or
+index fails the same way, and a value at the path that is not a
+string — a number, a bool, null, an object — fails too, because
+only a string has text to match, so a number `42` does not start
+with `"4"` even though its string form would. It accepts an
+optional `"ignore_case": true`, case-folding both the prefix and
+the value like `starts_with`. It gives partial credit like
+`starts_with`: the score is the fraction of the prefix the value
+matches from the start, so a value that gets the first few words
+right still earns part of its weight, and an empty prefix passes
+vacuously, because every string starts with it. A missing `path`
+or `prefix`, a non-string `prefix`, a malformed path, or a
+non-boolean `ignore_case` is a scorer error. The same string
+scored the same way agrees with `starts_with` on the bare string
+— and a prefix that is the whole value agrees with `json_path`
+given that value as expected — both consistency checks are pinned
+in the tests.
 
 The JSON-subset scorer checks several fields at once where
 `json_path` checks one: `expected` is an object, and every field it
@@ -3022,3 +3053,15 @@ make demo    # run both example suites through the CLI
   passes exactly when `json_path_one_of` with the same values
   fails — the consistency check pinned in tests.~~ (done in
   v0.85.0)
+- ~~`json_path_starts_with` scorer: the starts-with counterpart of
+  `json_path` — it checks that a string at a JSON path starts with
+  a prefix, e.g. a message that must open with `The answer is`,
+  using the same path language, with invalid JSON or a missing key
+  failing with 0.0, a non-string value at the path failing too, an
+  optional `"ignore_case": true`, partial credit like
+  `starts_with` (the fraction of the prefix matched from the
+  start), an empty prefix passing vacuously, and a missing or
+  non-string `prefix` rejected as a scorer error. The same string
+  agrees with `starts_with` on the bare string, and a prefix that
+  is the whole value agrees with `json_path` — both consistency
+  checks pinned in tests.~~ (done in v0.86.0)

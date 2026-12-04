@@ -7623,6 +7623,298 @@ class TestJsonPathNotOneOfScorer(unittest.TestCase):
                 self.assertEqual(not_score, 1.0 - equals_score)
 
 
+class TestJsonPathStartsWithScorer(unittest.TestCase):
+    def test_prefix_match_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "$.message",
+                    "prefix": "The answer is",
+                }
+            ),
+            '{"message": "The answer is 42"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("starts with", detail)
+        self.assertIn("$.message", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_full_equality_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "$.message",
+                    "prefix": "hello",
+                }
+            ),
+            '{"message": "hello"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_wrong_start_fails_with_partial_credit(self):
+        # Like starts_with: the score is the fraction of the prefix
+        # matched from the start.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "$.message",
+                    "prefix": "hello world",
+                }
+            ),
+            '{"message": "hello there"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("6 of 11", detail)
+        self.assertAlmostEqual(score, 6 / 11)
+
+    def test_no_common_prefix_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "$.message",
+                    "prefix": "hello",
+                }
+            ),
+            '{"message": "goodbye"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "$.message",
+                    "prefix": "the answer is",
+                    "ignore_case": True,
+                }
+            ),
+            '{"message": "The Answer Is 42"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_case_matters_without_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "$.message",
+                    "prefix": "the answer is",
+                }
+            ),
+            '{"message": "The answer is 42"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_starts_with",
+                        "path": "$.message",
+                        "prefix": "hello",
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_empty_prefix_passes_vacuously(self):
+        # Like starts_with: every string starts with "".
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "$.message",
+                    "prefix": "",
+                }
+            ),
+            '{"message": "anything at all"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_surrounding_whitespace_ignored(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "$.message",
+                    "prefix": "hello",
+                }
+            ),
+            '{"message": "  hello world\\n"}',
+        )
+        self.assertTrue(ok)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "items[0].name",
+                    "prefix": "USR-",
+                }
+            ),
+            '{"items": [{"name": "USR-1234"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "$.message",
+                    "prefix": "hello",
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "$.missing",
+                    "prefix": "hello",
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 does not start with "4": only a string has
+        # text to match.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_starts_with",
+                    "path": "$.v",
+                    "prefix": "4",
+                }
+            ),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_starts_with", "prefix": "hello"}
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_missing_prefix_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_starts_with", "path": "$.message"}
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_non_string_prefix_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_starts_with",
+                        "path": "$.message",
+                        "prefix": 42,
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_starts_with",
+                        "path": "$.a..b",
+                        "prefix": "hello",
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_starts_with_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # starts_with on the bare string — pass, fail, and score.
+        for value, prefix in (
+            ("The answer is 42", "The answer is"),
+            ("hello there", "hello world"),
+            ("goodbye", "hello"),
+        ):
+            with self.subTest(value=value):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_starts_with",
+                            "path": "$.message",
+                            "prefix": prefix,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "starts_with", "prefix": prefix}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+    def test_agrees_with_json_path_when_prefix_is_the_whole_value(self):
+        # A prefix that is the whole value is the same check as
+        # json_path given that value as expected.
+        for value in ("hello", "The answer is 42"):
+            with self.subTest(value=value):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_starts_with",
+                            "path": "$.message",
+                            "prefix": value,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                equals_ok, _, equals_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path",
+                            "path": "$.message",
+                            "expected": value,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                self.assertEqual(path_ok, equals_ok)
+                self.assertEqual(path_score, equals_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(

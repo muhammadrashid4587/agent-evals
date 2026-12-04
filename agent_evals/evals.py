@@ -3334,6 +3334,63 @@ def score_json_path_not_one_of(
     return True, f"{path} is none of {values!r}", 1.0
 
 
+def score_json_path_starts_with(
+    output: str,
+    path: str,
+    prefix: Any,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON starts with a prefix.
+
+    The starts-with counterpart of ``score_json_path``: where that
+    scorer checks that the value at a path equals an expected value,
+    ``json_path_starts_with`` checks that a string at a path opens
+    with a fixed lead-in — an agent that has to return a message
+    starting with "The answer is", a status field that must open
+    with "ok:", a summary that must lead with a term. It compares
+    the stripped value against the stripped prefix, like
+    ``starts_with``, so leading whitespace in the value does not
+    fail the case. The path is the same dotted language
+    ``json_path`` uses (optional ``$`` prefix, ``[n]`` array
+    indices), so ``$.message`` and ``items[0].name`` both work. An
+    output that is not valid JSON fails with a score of 0.0, a
+    missing key or index fails the same way, and a value at the path
+    that is not a string — a number, a bool, null, an object —
+    fails too, because only a string has text to match, so a number
+    ``42`` does not start with ``"4"`` even though its string form
+    would. A malformed path, or a missing or non-string ``prefix``,
+    is a scorer error, like ``contains_regex``. With
+    ``ignore_case``, the comparison is case-insensitive, like
+    ``starts_with``. It gives partial credit like ``starts_with``:
+    the score is the fraction of the prefix the value matches from
+    the start, so a value that gets the first few words right still
+    earns part of its weight. An empty prefix passes vacuously:
+    every string starts with it.
+    """
+    if not isinstance(prefix, str):
+        raise ValueError(
+            "json_path_starts_with scorer requires a string 'prefix', "
+            f"got {type(prefix).__name__}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    passed, detail, score = score_starts_with(extracted, prefix, ignore_case)
+    return passed, f"{detail} at {path}", score
+
+
 def _count_leaves(value: Any) -> int:
     """Count the scalar leaves in an expected JSON value: one per
     scalar, the sum of the elements for a list, the sum of the values
@@ -3799,6 +3856,8 @@ SCORER_TYPES = (
      "the value at the JSON path equals one of the listed values"),
     ("json_path_not_one_of", {"path": "$.result.status", "values": ["failed", "error"]},
      "the value at the JSON path equals none of the listed values"),
+    ("json_path_starts_with", {"path": "$.message", "prefix": "The answer is"},
+     "the string at the JSON path starts with the prefix"),
     ("json_subset", {"expected": {"status": "ok", "total": 42}},
      "the output JSON contains every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
@@ -4395,6 +4454,19 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             str(spec["path"]),
             values,
             spec.get("tolerance", 0.0),
+        )
+    if kind == "json_path_starts_with":
+        if "path" not in spec:
+            raise ValueError("json_path_starts_with scorer requires a 'path'")
+        if "prefix" not in spec:
+            raise ValueError(
+                "json_path_starts_with scorer requires a 'prefix'"
+            )
+        return score_json_path_starts_with(
+            output,
+            str(spec["path"]),
+            spec["prefix"],
+            _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "json_subset":
         if "expected" not in spec:
