@@ -2839,6 +2839,65 @@ def score_json_path_exists(
     return True, f"{path} exists", 1.0
 
 
+def score_json_path_regex(
+    output: str,
+    path: str,
+    pattern: Any,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON matches a regex.
+
+    The regex counterpart of ``score_json_path``: where that scorer
+    checks that the value at a path equals an expected value,
+    ``json_path_regex`` checks that a string at a path matches a
+    pattern — an agent that has to return an id shaped like
+    ``USR-1234``, a status field that must read ``ok`` or ``done``,
+    a timestamp in ISO form. The pattern matches anywhere in the
+    string, like ``regex`` (``re.search``), so ``^USR-\\d+$`` anchors
+    the whole value while ``\\d+`` only needs digits somewhere in
+    it. The path is the same dotted language ``json_path`` uses
+    (optional ``$`` prefix, ``[n]`` array indices), so
+    ``$.result.id`` and ``items[0].name`` both work. An output that
+    is not valid JSON fails with a score of 0.0, a missing key or
+    index fails the same way, and a value at the path that is not a
+    string — a number, a bool, null, an object — fails too, because
+    only a string has text to match (a number ``42`` does not match
+    ``^\\d+$``). A malformed path, a missing or non-string
+    ``pattern``, or an invalid regex is a scorer error, like
+    ``contains_regex``. With ``ignore_case``, the match is
+    case-insensitive (``re.IGNORECASE``). The score is
+    all-or-nothing, like ``regex``: 1.0 on a match, 0.0 otherwise.
+    """
+    if not isinstance(pattern, str):
+        raise ValueError(
+            "json_path_regex scorer requires a string 'pattern', "
+            f"got {type(pattern).__name__}"
+        )
+    flags = re.IGNORECASE if ignore_case else 0
+    try:
+        compiled = re.compile(pattern, flags)
+    except re.error as exc:
+        raise ValueError(f"invalid regex {pattern!r}: {exc}") from exc
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    if compiled.search(extracted) is not None:
+        return True, f"pattern {pattern!r} matched at {path}", 1.0
+    return False, f"pattern {pattern!r} did not match at {path}", 0.0
+
+
 def _count_leaves(value: Any) -> int:
     """Count the scalar leaves in an expected JSON value: one per
     scalar, the sum of the elements for a list, the sum of the values
@@ -3288,6 +3347,8 @@ SCORER_TYPES = (
      "the length of the value at the JSON path falls in a bounded range"),
     ("json_path_exists", {"path": "$.result.id"},
      "the value at the JSON path exists"),
+    ("json_path_regex", {"path": "$.result.id", "pattern": r"^USR-\d+$"},
+     "the string at the JSON path matches the regex"),
     ("json_subset", {"expected": {"status": "ok", "total": 42}},
      "the output JSON contains every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
@@ -3348,7 +3409,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``,
     ``ends_with``, ``one_of``) and the ``exact``, ``fuzzy``,
     ``levenshtein``, ``regex``,
-    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``unique_words``, and
+    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
@@ -3774,6 +3835,17 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             output,
             str(spec["path"]),
             _as_bool_option(spec, "non_null", kind),
+        )
+    if kind == "json_path_regex":
+        if "path" not in spec:
+            raise ValueError("json_path_regex scorer requires a 'path'")
+        if "pattern" not in spec:
+            raise ValueError("json_path_regex scorer requires a 'pattern'")
+        return score_json_path_regex(
+            output,
+            str(spec["path"]),
+            spec["pattern"],
+            _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "json_subset":
         if "expected" not in spec:
