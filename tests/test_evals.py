@@ -5808,6 +5808,297 @@ class TestJsonPathContainsScorer(unittest.TestCase):
         self.assertEqual(path_score, equals_score)
 
 
+class TestJsonPathNotContainsScorer(unittest.TestCase):
+    def test_absent_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_contains",
+                    "path": "$.message",
+                    "substrings": ["as an AI", "sorry"],
+                }
+            ),
+            '{"message": "here is the answer"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.message", detail)
+        self.assertIn("no forbidden", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_present_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_contains",
+                    "path": "$.message",
+                    "substrings": ["as an AI", "sorry"],
+                }
+            ),
+            '{"message": "sorry, as an AI I cannot"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("forbidden", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_partial_credit_is_fraction_absent(self):
+        # Like not_contains: one of two forbidden phrases present
+        # still earns half the weight.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_contains",
+                    "path": "$.message",
+                    "substrings": ["hello", "goodbye"],
+                }
+            ),
+            '{"message": "say hello there"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.5)
+
+    def test_substring_matches_anywhere(self):
+        # Like not_contains, the substring need not be the whole value.
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_not_contains",
+                    "path": "$.message",
+                    "substrings": ["sorr"],
+                }
+            ),
+            '{"message": "sorry about that"}',
+        )
+        self.assertFalse(ok)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_not_contains",
+                    "path": "items[0].name",
+                    "substrings": ["ada"],
+                }
+            ),
+            '{"items": [{"name": "ada"}]}',
+        )
+        self.assertFalse(ok)
+
+    def test_empty_list_passes_vacuously(self):
+        # Like not_contains: there is nothing forbidden to find.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_contains",
+                    "path": "$.message",
+                    "substrings": [],
+                }
+            ),
+            '{"message": "hello"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_contains",
+                    "path": "$.v",
+                    "substrings": ["42"],
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_contains",
+                    "path": "$.missing",
+                    "substrings": ["x"],
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # Only a string has text to search: a number 42 does not
+        # contain "42" even though its string form would.
+        for output in (
+            '{"v": 42}',
+            '{"v": true}',
+            '{"v": null}',
+            '{"v": {"a": 1}}',
+            '{"v": [1, 2]}',
+        ):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "json_path_not_contains",
+                        "path": "$.v",
+                        "substrings": ["42"],
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("to be a string", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_contains",
+                    "path": "$.status",
+                    "substrings": ["SORRY"],
+                    "ignore_case": True,
+                }
+            ),
+            '{"status": "sorry about that"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_not_contains", "substrings": ["x"]}
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_missing_substrings_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_not_contains", "path": "$.v"}),
+                '{"v": "x"}',
+            )
+
+    def test_non_list_substrings_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_contains",
+                        "path": "$.v",
+                        "substrings": "x",
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_non_string_substring_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_contains",
+                        "path": "$.v",
+                        "substrings": ["x", 42],
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_contains",
+                        "path": "$.a..b",
+                        "substrings": ["x"],
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_contains",
+                        "path": "$.v",
+                        "substrings": ["x"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_agrees_with_not_contains_on_the_value_at_the_path(self):
+        # The same string scored the same way agrees with
+        # not_contains on the bare string — the two scorers share
+        # the same check.
+        for output, value in (
+            ('{"message": "say hello there"}', "say hello there"),
+            ('{"message": "goodbye"}', "goodbye"),
+        ):
+            with self.subTest(output=output):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_contains",
+                            "path": "$.message",
+                            "substrings": ["hello", "goodbye"],
+                        }
+                    ),
+                    output,
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case(
+                        {
+                            "type": "not_contains",
+                            "substrings": ["hello", "goodbye"],
+                        }
+                    ),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertEqual(path_score, bare_score)
+
+    def test_is_the_mirror_of_json_path_contains(self):
+        # A single forbidden substring: the case passes exactly
+        # when json_path_contains with the same substring fails.
+        for output in (
+            '{"message": "say hello there"}',
+            '{"message": "goodbye"}',
+        ):
+            with self.subTest(output=output):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_contains",
+                            "path": "$.message",
+                            "substrings": ["hello"],
+                        }
+                    ),
+                    output,
+                )
+                contains_ok, _, contains_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_contains",
+                            "path": "$.message",
+                            "substring": "hello",
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not contains_ok)
+                self.assertEqual(not_score, 1.0 - contains_score)
+
+
 class TestJsonPathRegexAnyScorer(unittest.TestCase):
     def test_one_match_passes(self):
         ok, detail, score = score_case(
