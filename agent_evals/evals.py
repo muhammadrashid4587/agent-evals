@@ -3391,6 +3391,62 @@ def score_json_path_starts_with(
     return passed, f"{detail} at {path}", score
 
 
+def score_json_path_ends_with(
+    output: str,
+    path: str,
+    suffix: Any,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON ends with a suffix.
+
+    The ends-with counterpart of ``score_json_path``: where that
+    scorer checks that the value at a path equals an expected value,
+    ``json_path_ends_with`` checks that a string at a path closes
+    with a fixed sign-off — an agent that has to return a message
+    ending with "is 42", a status field that must close with ": ok",
+    a summary that must end with a term. It compares the stripped
+    value against the stripped suffix, like ``ends_with``, so
+    trailing whitespace in the value does not fail the case. The
+    path is the same dotted language ``json_path`` uses (optional
+    ``$`` prefix, ``[n]`` array indices), so ``$.message`` and
+    ``items[0].name`` both work. An output that is not valid JSON
+    fails with a score of 0.0, a missing key or index fails the same
+    way, and a value at the path that is not a string — a number, a
+    bool, null, an object — fails too, because only a string has
+    text to match, so a number ``42`` does not end with ``"2"``
+    even though its string form would. A malformed path, or a
+    missing or non-string ``suffix``, is a scorer error, like
+    ``contains_regex``. With ``ignore_case``, the comparison is
+    case-insensitive, like ``ends_with``. It gives partial credit
+    like ``ends_with``: the score is the fraction of the suffix the
+    value matches from the end, so a value that gets the last few
+    words right still earns part of its weight. An empty suffix
+    passes vacuously: every string ends with it.
+    """
+    if not isinstance(suffix, str):
+        raise ValueError(
+            "json_path_ends_with scorer requires a string 'suffix', "
+            f"got {type(suffix).__name__}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    passed, detail, score = score_ends_with(extracted, suffix, ignore_case)
+    return passed, f"{detail} at {path}", score
+
+
 def _count_leaves(value: Any) -> int:
     """Count the scalar leaves in an expected JSON value: one per
     scalar, the sum of the elements for a list, the sum of the values
@@ -3858,6 +3914,8 @@ SCORER_TYPES = (
      "the value at the JSON path equals none of the listed values"),
     ("json_path_starts_with", {"path": "$.message", "prefix": "The answer is"},
      "the string at the JSON path starts with the prefix"),
+    ("json_path_ends_with", {"path": "$.message", "suffix": "is 42"},
+     "the string at the JSON path ends with the suffix"),
     ("json_subset", {"expected": {"status": "ok", "total": 42}},
      "the output JSON contains every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
@@ -4466,6 +4524,19 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             output,
             str(spec["path"]),
             spec["prefix"],
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_ends_with":
+        if "path" not in spec:
+            raise ValueError("json_path_ends_with scorer requires a 'path'")
+        if "suffix" not in spec:
+            raise ValueError(
+                "json_path_ends_with scorer requires a 'suffix'"
+            )
+        return score_json_path_ends_with(
+            output,
+            str(spec["path"]),
+            spec["suffix"],
             _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "json_subset":
