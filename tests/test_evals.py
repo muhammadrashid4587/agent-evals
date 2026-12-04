@@ -5808,6 +5808,647 @@ class TestJsonPathContainsScorer(unittest.TestCase):
         self.assertEqual(path_score, equals_score)
 
 
+class TestJsonPathRegexAnyScorer(unittest.TestCase):
+    def test_one_match_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_any",
+                    "path": "$.status",
+                    "patterns": [r"^ok$", r"^done$"],
+                }
+            ),
+            '{"status": "done"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.status", detail)
+        self.assertIn("matched", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_no_match_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_any",
+                    "path": "$.status",
+                    "patterns": [r"^ok$", r"^done$"],
+                }
+            ),
+            '{"status": "pending"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("none of the patterns matched", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_unanchored_pattern_matches_anywhere(self):
+        # Like regex_any, the pattern matches anywhere in the string.
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_any",
+                    "path": "$.message",
+                    "patterns": [r"\d+", r"yes|no"],
+                }
+            ),
+            '{"message": "took 42 seconds"}',
+        )
+        self.assertTrue(ok)
+
+    def test_empty_patterns_fails(self):
+        # Like regex_any: no listed pattern can match.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_any",
+                    "path": "$.v",
+                    "patterns": [],
+                }
+            ),
+            '{"v": "x"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_any",
+                    "path": "items[0].name",
+                    "patterns": [r"^ada$", r"^bob$"],
+                }
+            ),
+            '{"items": [{"name": "ada"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_any",
+                    "path": "$.v",
+                    "patterns": [r"\d+"],
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_any",
+                    "path": "$.missing",
+                    "patterns": [r"\d+"],
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # Only a string has text to match: a number 42 does not
+        # match ^\d+$ even though its string form would.
+        for output in (
+            '{"v": 42}',
+            '{"v": true}',
+            '{"v": null}',
+            '{"v": {"a": 1}}',
+            '{"v": [1, 2]}',
+        ):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_any",
+                        "path": "$.v",
+                        "patterns": [r"^\d+$"],
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("to be a string", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_any",
+                    "path": "$.status",
+                    "patterns": [r"^ok$", r"^done$"],
+                    "ignore_case": True,
+                }
+            ),
+            '{"status": "DONE"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_regex_any", "patterns": [r"\d+"]}
+                ),
+                '{"v": "42"}',
+            )
+
+    def test_missing_patterns_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_regex_any", "path": "$.v"}),
+                '{"v": "42"}',
+            )
+
+    def test_non_list_patterns_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_any",
+                        "path": "$.v",
+                        "patterns": r"\d+",
+                    }
+                ),
+                '{"v": "42"}',
+            )
+
+    def test_non_string_pattern_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_any",
+                        "path": "$.v",
+                        "patterns": [r"\d+", 42],
+                    }
+                ),
+                '{"v": "42"}',
+            )
+
+    def test_invalid_regex_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_any",
+                        "path": "$.v",
+                        "patterns": [r"(["],
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_invalid_regex_raises_even_when_an_earlier_pattern_matched(self):
+        # Every pattern is compiled up front, like regex_any.
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_any",
+                        "path": "$.v",
+                        "patterns": [r"x", r"(["],
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_any",
+                        "path": "$.a..b",
+                        "patterns": [r"x"],
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_any",
+                        "path": "$.v",
+                        "patterns": [r"x"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_agrees_with_regex_any_on_the_value_at_the_path(self):
+        # The same string scored the same way agrees with regex_any
+        # on the bare string — the two scorers share the same check.
+        for output, value in (
+            ('{"status": "done"}', "done"),
+            ('{"status": "pending"}', "pending"),
+        ):
+            with self.subTest(output=output):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_regex_any",
+                            "path": "$.status",
+                            "patterns": [r"^ok$", r"^done$"],
+                        }
+                    ),
+                    output,
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case(
+                        {
+                            "type": "regex_any",
+                            "patterns": [r"^ok$", r"^done$"],
+                        }
+                    ),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertEqual(path_score, bare_score)
+
+    def test_agrees_with_json_path_regex_on_a_single_pattern(self):
+        # A single pattern is the same check as json_path_regex.
+        for output in (
+            '{"result": {"id": "USR-42"}}',
+            '{"result": {"id": "guest-9"}}',
+        ):
+            with self.subTest(output=output):
+                any_ok, _, any_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_regex_any",
+                            "path": "$.result.id",
+                            "patterns": [r"^USR-\d+$"],
+                        }
+                    ),
+                    output,
+                )
+                regex_ok, _, regex_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_regex",
+                            "path": "$.result.id",
+                            "pattern": r"^USR-\d+$",
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(any_ok, regex_ok)
+                self.assertEqual(any_score, regex_score)
+
+    def test_agrees_with_json_path_on_a_matching_literal(self):
+        # A literal pattern that matches the whole value is the
+        # same check as json_path with that value as expected.
+        output = '{"result": {"status": "ok"}}'
+        path_ok, _, path_score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_any",
+                    "path": "$.result.status",
+                    "patterns": [r"^ok$"],
+                }
+            ),
+            output,
+        )
+        equals_ok, _, equals_score = score_case(
+            _case(
+                {
+                    "type": "json_path",
+                    "path": "$.result.status",
+                    "expected": "ok",
+                }
+            ),
+            output,
+        )
+        self.assertEqual(path_ok, equals_ok)
+        self.assertEqual(path_score, equals_score)
+
+
+class TestJsonPathRegexAllScorer(unittest.TestCase):
+    def test_all_match_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_all",
+                    "path": "$.message",
+                    "patterns": [r"\d+", r"seconds"],
+                }
+            ),
+            '{"message": "took 42 seconds"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.message", detail)
+        self.assertIn("matched", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_partial_match_fails_with_fraction_credit(self):
+        # Like regex_all: the score is the fraction matched.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_all",
+                    "path": "$.message",
+                    "patterns": [r"\d+", r"seconds", r"minutes"],
+                }
+            ),
+            '{"message": "took 42 seconds"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("minutes", detail)
+        self.assertAlmostEqual(score, 2 / 3)
+
+    def test_empty_patterns_passes_vacuously(self):
+        # Like regex_all: there is nothing required to be present.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_all",
+                    "path": "$.v",
+                    "patterns": [],
+                }
+            ),
+            '{"v": "x"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_all",
+                    "path": "items[0].name",
+                    "patterns": [r"^a", r"da$"],
+                }
+            ),
+            '{"items": [{"name": "ada"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_all",
+                    "path": "$.v",
+                    "patterns": [r"\d+"],
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_all",
+                    "path": "$.missing",
+                    "patterns": [r"\d+"],
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # Only a string has text to match: a number 42 does not
+        # match ^\d+$ even though its string form would.
+        for output in (
+            '{"v": 42}',
+            '{"v": true}',
+            '{"v": null}',
+            '{"v": {"a": 1}}',
+            '{"v": [1, 2]}',
+        ):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_all",
+                        "path": "$.v",
+                        "patterns": [r"^\d+$"],
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("to be a string", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_all",
+                    "path": "$.status",
+                    "patterns": [r"ok", r"done"],
+                    "ignore_case": True,
+                }
+            ),
+            '{"status": "OK done"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_regex_all", "patterns": [r"\d+"]}
+                ),
+                '{"v": "42"}',
+            )
+
+    def test_missing_patterns_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_regex_all", "path": "$.v"}),
+                '{"v": "42"}',
+            )
+
+    def test_non_list_patterns_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_all",
+                        "path": "$.v",
+                        "patterns": r"\d+",
+                    }
+                ),
+                '{"v": "42"}',
+            )
+
+    def test_non_string_pattern_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_all",
+                        "path": "$.v",
+                        "patterns": [r"\d+", 42],
+                    }
+                ),
+                '{"v": "42"}',
+            )
+
+    def test_invalid_regex_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_all",
+                        "path": "$.v",
+                        "patterns": [r"(["],
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_invalid_regex_raises_even_when_an_earlier_pattern_failed(self):
+        # Every pattern is compiled up front, like regex_all.
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_all",
+                        "path": "$.v",
+                        "patterns": [r"zzz", r"(["],
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_all",
+                        "path": "$.a..b",
+                        "patterns": [r"x"],
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_regex_all",
+                        "path": "$.v",
+                        "patterns": [r"x"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_agrees_with_regex_all_on_the_value_at_the_path(self):
+        # The same string scored the same way agrees with regex_all
+        # on the bare string — the two scorers share the same check.
+        for output, value in (
+            ('{"message": "took 42 seconds"}', "took 42 seconds"),
+            ('{"message": "took 42 minutes"}', "took 42 minutes"),
+        ):
+            with self.subTest(output=output):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_regex_all",
+                            "path": "$.message",
+                            "patterns": [r"\d+", r"seconds"],
+                        }
+                    ),
+                    output,
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case(
+                        {
+                            "type": "regex_all",
+                            "patterns": [r"\d+", r"seconds"],
+                        }
+                    ),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertEqual(path_score, bare_score)
+
+    def test_agrees_with_json_path_regex_on_a_single_pattern(self):
+        # A single pattern is the same check as json_path_regex.
+        for output in (
+            '{"result": {"id": "USR-42"}}',
+            '{"result": {"id": "guest-9"}}',
+        ):
+            with self.subTest(output=output):
+                all_ok, _, all_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_regex_all",
+                            "path": "$.result.id",
+                            "patterns": [r"^USR-\d+$"],
+                        }
+                    ),
+                    output,
+                )
+                regex_ok, _, regex_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_regex",
+                            "path": "$.result.id",
+                            "pattern": r"^USR-\d+$",
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(all_ok, regex_ok)
+                self.assertEqual(all_score, regex_score)
+
+    def test_agrees_with_json_path_on_a_matching_literal(self):
+        # A literal pattern that matches the whole value is the
+        # same check as json_path with that value as expected.
+        output = '{"result": {"status": "ok"}}'
+        path_ok, _, path_score = score_case(
+            _case(
+                {
+                    "type": "json_path_regex_all",
+                    "path": "$.result.status",
+                    "patterns": [r"^ok$"],
+                }
+            ),
+            output,
+        )
+        equals_ok, _, equals_score = score_case(
+            _case(
+                {
+                    "type": "json_path",
+                    "path": "$.result.status",
+                    "expected": "ok",
+                }
+            ),
+            output,
+        )
+        self.assertEqual(path_ok, equals_ok)
+        self.assertEqual(path_score, equals_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
