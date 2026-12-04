@@ -15,12 +15,12 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Forty-nine scorers: exact match, substring, contains-all,
+- Fifty scorers: exact match, substring, contains-all,
   contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
   numeric range, JSON-path count, JSON-path existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
-  regex-all, JSON
+  regex-all, JSON-path one-of, JSON
   subset, JSON equality, fuzzy similarity, levenshtein similarity, starts with, ends with, one of,
   length range,
   numeric range, numeric tolerance, and a judge scorer that scores
@@ -136,6 +136,7 @@ detail; the run continues with the remaining cases.
 | `json_path_not_contains` | `{"path": "$.message", "substrings": ["as an AI", "sorry"]}` | the string at the JSON path contains none of the listed substrings (empty list passes; partial credit is the fraction absent; optional `"ignore_case": true`) |
 | `json_path_regex_any` | `{"path": "$.message", "patterns": ["^\\d+$", "yes\|no"]}` | at least one of the listed regexes matches anywhere in the string at the JSON path (empty list fails; optional `"ignore_case": true`) |
 | `json_path_regex_all` | `{"path": "$.message", "patterns": ["^\\d+$", "yes\|no"]}` | every listed regex matches anywhere in the string at the JSON path (empty list passes; partial credit is the fraction matched; optional `"ignore_case": true`) |
+| `json_path_one_of` | `{"path": "$.result.status", "values": ["ok", "done", "pending"]}` | the value at the JSON path equals one of the listed values (optional `tolerance` for numbers) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
 | `fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is similar enough to the expected string (SequenceMatcher ratio at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
@@ -149,12 +150,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all forty-nine with an example spec and a one-line
+prints all fifty with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (49):
+# Scorers (50):
 #   exact                     {"type": "exact", "expected": "19"}  output equals the expected string
 #   avg_word_length           {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance      {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
@@ -167,6 +168,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_not_contains    {"type": "json_path_not_contains", "path": "$.message", "substrings": ["as an AI", "sorry"]}  the string at the JSON path contains none of the listed substrings
 #   json_path_regex_any       {"type": "json_path_regex_any", "path": "$.message", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the string at the JSON path
 #   json_path_regex_all       {"type": "json_path_regex_all", "path": "$.message", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the string at the JSON path
+#   json_path_one_of          {"type": "json_path_one_of", "path": "$.result.status", "values": ["ok", "done", "pending"]}  the value at the JSON path equals one of the listed values
 #   keyword_order             {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
 #   regex_any                 {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
 #   regex_all                 {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
@@ -467,6 +469,28 @@ and a single pattern is the same check as `json_path_regex`, and
 a literal pattern matching the whole value agrees with `json_path`
 given that value as expected — all three consistency checks are
 pinned in the tests.
+
+The `json_path_one_of` scorer is the one-of counterpart of
+`json_path`: where that scorer checks that the value at a path
+equals one expected value, `json_path_one_of` checks that it
+equals any of a listed set — an agent that has to return a status
+that may read `ok`, `done`, or `pending`, a verdict from a fixed
+vocabulary, a choice from a menu. It uses the same path language,
+so `$.result.status` and `items[0].state` both work, and the same
+failure modes: an output that is not valid JSON fails with a score
+of 0.0, and a missing key or index fails the same way. The
+comparison is the same equality `json_path` uses — numbers compare
+within an optional `tolerance`, and a bool is never equal to an
+int — so a value of `42` matches a listed `42` or `42.0`, but a
+value of `true` never matches a listed `1`, and any JSON value can
+be a member, including `null`, a list, or an object. An empty
+`values` list fails, because no listed value can match. A missing
+`path`, a missing or non-list `values`, a malformed path, or a bad
+`tolerance` is a scorer error. The score is all-or-nothing like
+`json_path`: 1.0 on a match, 0.0 otherwise. A one-element list is
+the same check as `json_path` given that value as expected, and a
+string value scored the same way agrees with `one_of` on the bare
+string — both consistency checks are pinned in the tests.
 
 The JSON-subset scorer checks several fields at once where
 `json_path` checks one: `expected` is an object, and every field it
@@ -2956,9 +2980,9 @@ make demo    # run both example suites through the CLI
   none of the listed regexes, with partial credit as the fraction
   not matched and an empty list passing vacuously, like
   `not_contains`.~~ (done in v0.83.0)
-- `json_path_one_of` scorer: the one-of counterpart of `json_path`
+- ~~`json_path_one_of` scorer: the one-of counterpart of `json_path`
   — it checks that the value at a JSON path equals one of a listed
   set of values, e.g. a status that must read `ok`, `done`, or
   `pending`, using the same path language, with invalid JSON or a
   missing key failing with 0.0, and a missing or non-list `values`
-  rejected as a scorer error.
+  rejected as a scorer error.~~ (done in v0.84.0)

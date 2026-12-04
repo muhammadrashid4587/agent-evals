@@ -3240,6 +3240,52 @@ def score_json_path_regex_all(
     )
 
 
+def score_json_path_one_of(
+    output: str,
+    path: str,
+    values: list,
+    tolerance: float = 0.0,
+) -> tuple:
+    """Pass when the value at ``path`` in the output JSON equals one of ``values``.
+
+    The one-of counterpart of ``score_json_path``: where that scorer
+    checks that the value at a path equals one expected value, this
+    one checks that it equals any of a listed set — an agent that has
+    to return a status that may read ``ok``, ``done``, or ``pending``,
+    a verdict from a fixed vocabulary, a choice from a menu. The
+    comparison is the same equality ``json_path`` uses (numbers
+    compare within an optional ``tolerance``; a bool is never equal
+    to an int), so a value of ``42`` matches a listed ``42`` or
+    ``42.0``, but a value of ``true`` never matches a listed ``1``.
+    The path is the same dotted language ``json_path`` uses (optional
+    ``$`` prefix, ``[n]`` array indices), so ``$.result.status`` and
+    ``items[0].state`` both work. An output that is not valid JSON
+    fails with a score of 0.0, and a missing key or index fails the
+    same way. An empty ``values`` list fails, like ``regex_any``: no
+    listed value can match. A malformed path, a missing or non-list
+    ``values``, or a non-numeric, negative, NaN, or infinite
+    ``tolerance`` is a scorer error. The score is all-or-nothing,
+    like ``json_path``: 1.0 on a match, 0.0 otherwise.
+    """
+    tolerance = _validate_tolerance(tolerance, "json_path_one_of")
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    for expected in values:
+        if _values_equal(extracted, expected, tolerance):
+            return True, f"{path} is one of {values!r}", 1.0
+    return (
+        False,
+        f"expected {path} to be one of {values!r}, got {extracted!r}",
+        0.0,
+    )
+
+
 def _count_leaves(value: Any) -> int:
     """Count the scalar leaves in an expected JSON value: one per
     scalar, the sum of the elements for a list, the sum of the values
@@ -3701,6 +3747,8 @@ SCORER_TYPES = (
      "at least one of the listed regexes matches anywhere in the string at the JSON path"),
     ("json_path_regex_all", {"path": "$.message", "patterns": [r"^\d+$", "yes|no"]},
      "every listed regex matches anywhere in the string at the JSON path"),
+    ("json_path_one_of", {"path": "$.result.status", "values": ["ok", "done", "pending"]},
+     "the value at the JSON path equals one of the listed values"),
     ("json_subset", {"expected": {"status": "ok", "total": 42}},
      "the output JSON contains every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
@@ -4269,6 +4317,20 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             str(spec["path"]),
             patterns,
             _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_one_of":
+        if "path" not in spec:
+            raise ValueError("json_path_one_of scorer requires a 'path'")
+        values = spec.get("values")
+        if not isinstance(values, list):
+            raise ValueError(
+                "json_path_one_of scorer requires a 'values' list"
+            )
+        return score_json_path_one_of(
+            output,
+            str(spec["path"]),
+            values,
+            spec.get("tolerance", 0.0),
         )
     if kind == "json_subset":
         if "expected" not in spec:
