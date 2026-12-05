@@ -11016,6 +11016,361 @@ class TestJsonPathAvgWordLengthScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathWordLengthVarianceScorer(unittest.TestCase):
+    def test_within_bounds_passes(self):
+        # "a bbb": word lengths 1 and 3, mean 2.0, variance 1.0.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_word_length_variance",
+                    "path": "$.summary",
+                    "min": 1,
+                    "max": 4,
+                }
+            ),
+            '{"summary": "a bbb"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn(
+            "word length variance 1.00 (word lengths 1, 3)", detail
+        )
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_boundaries_pass(self):
+        # Variance exactly 1, a band collapsed to 1.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_word_length_variance",
+                    "path": "$.summary",
+                    "min": 1,
+                    "max": 1,
+                }
+            ),
+            '{"summary": "a bbb"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only_passes(self):
+        # Variance 1.0, above a 0.5 minimum — fractional bounds work.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_word_length_variance",
+                    "path": "$.summary",
+                    "min": 0.5,
+                }
+            ),
+            '{"summary": "a bbb"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_max_only_passes(self):
+        # Variance 1.0, below a 4 maximum.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_word_length_variance",
+                    "path": "$.summary",
+                    "max": 4,
+                }
+            ),
+            '{"summary": "a bbb"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_below_minimum_partial_credit(self):
+        # Variance 1.0 of a 4 minimum: a quarter of the way there.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_word_length_variance",
+                    "path": "$.summary",
+                    "min": 4,
+                }
+            ),
+            '{"summary": "a bbb"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("below minimum 4", detail)
+        self.assertAlmostEqual(score, 0.25)
+
+    def test_fractional_variance_partial_credit(self):
+        # "a bb ccc": lengths 1, 2, and 3, mean 2.0, variance 2/3,
+        # so (2/3) / 2 = 1/3 of a 2 minimum.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_word_length_variance",
+                    "path": "$.summary",
+                    "min": 2,
+                }
+            ),
+            '{"summary": "a bb ccc"}',
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 1 / 3)
+
+    def test_above_maximum_partial_credit(self):
+        # "a bbbbbbb": lengths 1 and 7, mean 4.0, variance 9.0;
+        # (2*5 - 9) / 5 = 0.2 of a 5 maximum.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_word_length_variance",
+                    "path": "$.summary",
+                    "max": 5,
+                }
+            ),
+            '{"summary": "a bbbbbbb"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("above maximum 5", detail)
+        self.assertAlmostEqual(score, 0.2)
+
+    def test_twice_maximum_scores_zero(self):
+        # "a bbbbbbbbbbb": lengths 1 and 11, mean 6.0, variance
+        # 25.0, well past twice a 5 maximum, so nothing.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_word_length_variance",
+                    "path": "$.summary",
+                    "max": 5,
+                }
+            ),
+            '{"summary": "a bbbbbbbbbbb"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_no_words_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_word_length_variance", "path": "$.summary", "min": 2}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_zero_forbids_any_variation(self):
+        # Any variation in word length scores 0.0 against a 0
+        # maximum; an empty value has a variance of 0 and passes.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_word_length_variance", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "a bb"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_word_length_variance", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_zero_with_no_words_passes(self):
+        # No words has no variance: it passes when the minimum is 0,
+        # because a variance of 0 is in range.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_word_length_variance", "path": "$.summary", "min": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_punctuation_counts_toward_word_length(self):
+        # "hello," is 6 characters, so "hello, world" has lengths 6
+        # and 5 and a variance of 0.25.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_word_length_variance",
+                    "path": "$.summary",
+                    "min": 0.25,
+                    "max": 0.25,
+                }
+            ),
+            '{"summary": "hello, world"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("word length variance 0.25", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_word_length_variance",
+                    "path": "items[0].title",
+                    "min": 1,
+                    "max": 4,
+                }
+            ),
+            '{"items": [{"title": "a bbb"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_word_length_variance", "path": "$.summary", "min": 2}
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_word_length_variance", "path": "$.missing", "min": 2}
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 has no word-length variance: only a string
+        # has words.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_word_length_variance", "path": "$.v", "min": 1}
+            ),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_word_length_variance", "min": 2}),
+                '{"summary": "a bbb"}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_word_length_variance", "path": "$.summary"}),
+                '{"summary": "a bbb"}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_word_length_variance",
+                        "path": "$.summary",
+                        "min": 8,
+                        "max": 4,
+                    }
+                ),
+                '{"summary": "a bbb"}',
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_word_length_variance",
+                        "path": "$.summary",
+                        "min": -1,
+                    }
+                ),
+                '{"summary": "hello"}',
+            )
+
+    def test_non_number_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_word_length_variance",
+                        "path": "$.summary",
+                        "min": "4",
+                    }
+                ),
+                '{"summary": "hello"}',
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_word_length_variance",
+                        "path": "$.summary",
+                        "min": True,
+                    }
+                ),
+                '{"summary": "hello"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_word_length_variance",
+                        "path": "$.a..b",
+                        "min": 1,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_word_length_variance_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # word_length_variance on the bare string — pass, fail, and
+        # score.
+        for value, bounds in (
+            ("a bbb", {"min": 1, "max": 4}),
+            ("a bb ccc", {"min": 2}),
+            ("hello, world", {"min": 0.25, "max": 0.25}),
+            ("a bbbbbbb", {"max": 5}),
+            ("", {"min": 1}),
+            ("   ", {"min": 0}),
+            ("one two three four", {"min": 10}),
+            ("a bbbbbbbbbbb", {"max": 5}),
+            ("short words only here", {"min": 0.5, "max": 2}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_word_length_variance",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "word_length_variance", **bounds}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
