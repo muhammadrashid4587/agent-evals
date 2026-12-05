@@ -10228,6 +10228,442 @@ class TestJsonPathAvgSentenceLengthScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathSentenceLengthVarianceScorer(unittest.TestCase):
+    def test_within_bounds_passes(self):
+        # 2 and 4 words in 2 sentences: variance 1.0.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 1,
+                    "max": 4,
+                }
+            ),
+            '{"summary": "One two. Three four five six."}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("sentence length variance 1.00", detail)
+        self.assertIn("sentence lengths 2, 4", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_boundaries_pass(self):
+        # Variance exactly 1, a band collapsed to 1.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 1,
+                    "max": 1,
+                }
+            ),
+            '{"summary": "One two. Three four five six."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only_passes(self):
+        # Variance 1.0, above a 0.5 minimum — fractional bounds work.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 0.5,
+                }
+            ),
+            '{"summary": "One two. Three four five six."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_max_only_passes(self):
+        # Variance 1.0, below a 4 maximum.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "max": 4,
+                }
+            ),
+            '{"summary": "One two. Three four five six."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_below_minimum_partial_credit(self):
+        # Variance 1.0 of a 4 minimum: a quarter of the way there.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 4,
+                }
+            ),
+            '{"summary": "One two. Three four five six."}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("below minimum 4", detail)
+        self.assertAlmostEqual(score, 0.25)
+
+    def test_fractional_variance_partial_credit(self):
+        # 1, 2, and 3 words in 3 sentences: variance 2/3, so
+        # (2/3) / 2 = 1/3 of a 2 minimum.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 2,
+                }
+            ),
+            '{"summary": "One. Two three. Four five six."}',
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 1 / 3)
+
+    def test_above_maximum_partial_credit(self):
+        # 2 and 8 words in 2 sentences: variance 9, so
+        # (2*6 - 9) / 6 = 0.5 of a 6 maximum.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "max": 6,
+                }
+            ),
+            '{"summary": "One two. Three four five six seven eight nine ten."}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("above maximum 6", detail)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_twice_maximum_scores_zero(self):
+        # 1 and 5 words in 2 sentences: variance 4, twice a 2 maximum.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "max": 2,
+                }
+            ),
+            '{"summary": "One. Two three four five six."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_zero_sentences_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 2,
+                }
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        # Punctuation alone is no sentence either.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 1,
+                }
+            ),
+            '{"summary": "..."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_zero_forbids_variation_not_sentences(self):
+        # A single sentence has variance 0, so it passes a 0 maximum;
+        # two sentences of different lengths do not.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "max": 0,
+                }
+            ),
+            '{"summary": "One two three."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "max": 0,
+                }
+            ),
+            '{"summary": "One. Two three."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_with_no_sentences_passes(self):
+        # No sentences has no variance: it passes when the minimum
+        # is 0, because a variance of 0 is in range.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 0,
+                }
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_unterminated_sentence_counts(self):
+        # No terminal punctuation: one two-word sentence, variance 0.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 0,
+                    "max": 0,
+                }
+            ),
+            '{"summary": "Hello world"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_mixed_terminators_count(self):
+        # 1 word in each of 3 sentences: variance 0.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 0,
+                    "max": 0,
+                }
+            ),
+            '{"summary": "Really? Yes! Absolutely."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_repeated_punctuation_is_one_terminator(self):
+        # "Wait... Really?" is two one-word sentences, variance 0.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 0,
+                    "max": 0,
+                }
+            ),
+            '{"summary": "Wait... Really?"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_glued_token_counts_in_its_own_sentence(self):
+        # "one...two" is two one-word sentences, variance 0.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "$.summary",
+                    "min": 0,
+                    "max": 0,
+                }
+            ),
+            '{"summary": "one...two"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("sentence lengths 1, 1", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        # 2 and 3 words in 2 sentences: variance 0.25.
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_length_variance",
+                    "path": "items[0].title",
+                    "min": 0,
+                    "max": 1,
+                }
+            ),
+            '{"items": [{"title": "One two. Three four five."}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_sentence_length_variance", "path": "$.summary", "min": 2}
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_sentence_length_variance", "path": "$.missing", "min": 2}
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 has no sentence-length variance: only a
+        # string has sentences.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_sentence_length_variance", "path": "$.v", "min": 1}
+            ),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_sentence_length_variance", "min": 2}),
+                '{"summary": "One. Two."}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_sentence_length_variance", "path": "$.summary"}),
+                '{"summary": "One. Two."}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_sentence_length_variance",
+                        "path": "$.summary",
+                        "min": 3,
+                        "max": 1,
+                    }
+                ),
+                '{"summary": "One. Two."}',
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_sentence_length_variance",
+                        "path": "$.summary",
+                        "min": -1,
+                    }
+                ),
+                '{"summary": "One."}',
+            )
+
+    def test_non_number_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_sentence_length_variance",
+                        "path": "$.summary",
+                        "min": "1",
+                    }
+                ),
+                '{"summary": "One."}',
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_sentence_length_variance",
+                        "path": "$.summary",
+                        "min": True,
+                    }
+                ),
+                '{"summary": "One."}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_sentence_length_variance",
+                        "path": "$.a..b",
+                        "min": 1,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_sentence_length_variance_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # sentence_length_variance on the bare string — pass, fail,
+        # and score.
+        first = " ".join(["word"] * 10) + "."
+        second = " ".join(["word"] * 15) + "."
+        for value, bounds in (
+            ("One two. Three four five six.", {"min": 1, "max": 4}),
+            (
+                "One two three four five. Six seven eight nine ten.",
+                {"min": 10},
+            ),
+            ("Only one.", {"min": 3}),
+            ("", {"min": 1}),
+            ("One two. Three four five six seven eight nine ten.", {"max": 6}),
+            ("Hello world", {"min": 0, "max": 0}),
+            ("Wait... Really?", {"min": 0, "max": 0}),
+            ("Really? Yes! Absolutely.", {"min": 0, "max": 0}),
+            (f"{first} {second}", {"max": 10}),
+            ("One. Two three. Four five six.", {"min": 0.5, "max": 2.5}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_sentence_length_variance",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "sentence_length_variance", **bounds}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
