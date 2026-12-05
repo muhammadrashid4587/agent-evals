@@ -11371,6 +11371,395 @@ class TestJsonPathWordLengthVarianceScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathReadabilityScorer(unittest.TestCase):
+    def test_within_bounds_passes(self):
+        # "The cat sat. The dog ran." — 6 words, 2 sentences, 6
+        # syllables: 206.835 - 1.015*3 - 84.6*1 = 119.19.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_readability",
+                    "path": "$.summary",
+                    "min": 60,
+                    "max": 120,
+                }
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("readability 119.19", detail)
+        self.assertIn(
+            "6 word(s), 2 sentence(s), 6 syllable(s)", detail
+        )
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_multi_syllable_words(self):
+        # "Reading is beautiful and easy." — 5 words, 1 sentence, 9
+        # syllables: 206.835 - 1.015*5 - 84.6*1.8 = 49.48.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_readability",
+                    "path": "$.summary",
+                    "min": 40,
+                    "max": 60,
+                }
+            ),
+            '{"summary": "Reading is beautiful and easy."}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("readability 49.48", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_boundary_passes(self):
+        # 119.19 sits on the minimum of a [119.19, 120] band (the
+        # computed value is 119.19000000000003, so the min side is
+        # the exact boundary; a collapsed band would miss by float
+        # dust, so the band is closed on the min instead).
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_readability",
+                    "path": "$.summary",
+                    "min": 119.19,
+                    "max": 120,
+                }
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "min": 60}
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_max_only_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "max": 120}
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_below_minimum_partial_credit(self):
+        # 119.19 of a 150 minimum: 119.19 / 150 = 0.7946.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "min": 150}
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("below minimum 150", detail)
+        self.assertAlmostEqual(score, 119.19 / 150)
+
+    def test_above_maximum_partial_credit(self):
+        # 119.19 of a 100 maximum: (2*100 - 119.19) / 100 = 0.8081.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "max": 100}
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("above maximum 100", detail)
+        self.assertAlmostEqual(score, 0.8081)
+
+    def test_twice_maximum_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "max": 50}
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_no_words_scores_zero(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "min": 60}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("readability 0.00", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_max_zero_forbids_any_text(self):
+        # Any readable text scores 0.0 against a 0 maximum; an empty
+        # value has an ease of 0 and passes.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "The cat sat."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_no_words_passes_when_min_zero(self):
+        # No words has no readability: it passes when the minimum is
+        # 0, because an ease of 0 is in range, and when there is no
+        # minimum at all.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "min": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "max": 60}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_negative_minimum_gives_no_partial_credit_below_it(self):
+        # A very hard passage scores below a negative minimum, and
+        # there is no linear scale down to a non-positive floor.
+        text = " ".join(["antidisestablishmentarianism"] * 20) + "."
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "min": -10}
+            ),
+            json.dumps({"summary": text}),
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_negative_bound_allowed(self):
+        # Bounds are plain numbers, not confined to [0, 100]: a
+        # dense passage can sit in a negative band.
+        text = " ".join(["antidisestablishmentarianism"] * 20) + "."
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_readability",
+                    "path": "$.summary",
+                    "min": -700,
+                    "max": -600,
+                }
+            ),
+            json.dumps({"summary": text}),
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_abbreviation_is_naive(self):
+        # "Mr. Smith went home." is two sentences, like readability.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_readability",
+                    "path": "$.summary",
+                    "min": 120,
+                    "max": 121,
+                }
+            ),
+            '{"summary": "Mr. Smith went home."}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("readability 120.21", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_readability",
+                    "path": "items[0].title",
+                    "min": 60,
+                    "max": 120,
+                }
+            ),
+            '{"items": [{"title": "The cat sat. The dog ran."}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.summary", "min": 60}
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_readability", "path": "$.missing", "min": 60}
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 has no reading ease: only a string has words.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_readability", "path": "$.v", "min": 60}),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_readability", "min": 60}),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_readability", "path": "$.summary"}),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_readability",
+                        "path": "$.summary",
+                        "min": 90,
+                        "max": 60,
+                    }
+                ),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_non_number_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_readability",
+                        "path": "$.summary",
+                        "min": "high",
+                    }
+                ),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_readability",
+                        "path": "$.summary",
+                        "min": True,
+                    }
+                ),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_non_finite_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_readability",
+                        "path": "$.summary",
+                        "min": float("nan"),
+                    }
+                ),
+                '{"summary": "The cat sat."}',
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_readability",
+                        "path": "$.summary",
+                        "max": float("inf"),
+                    }
+                ),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_readability",
+                        "path": "$.a..b",
+                        "min": 60,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_readability_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # readability on the bare string — pass, fail, and score.
+        dense = " ".join(["antidisestablishmentarianism"] * 20) + "."
+        for value, bounds in (
+            ("The cat sat. The dog ran.", {"min": 60, "max": 120}),
+            ("Reading is beautiful and easy.", {"min": 40, "max": 60}),
+            ("The table is stable.", {"min": 70, "max": 80}),
+            ("The cat sat. The dog ran.", {"min": 150}),
+            ("The cat sat. The dog ran.", {"max": 100}),
+            ("The cat sat. The dog ran.", {"max": 50}),
+            ("", {"min": 60}),
+            ("   ", {"min": 0}),
+            ("   ", {"max": 60}),
+            ("The cat sat.", {"max": 0}),
+            ("Mr. Smith went home.", {"min": 120, "max": 121}),
+            (dense, {"min": -10}),
+            (dense, {"min": -700, "max": -600}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_readability",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "readability", **bounds}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
