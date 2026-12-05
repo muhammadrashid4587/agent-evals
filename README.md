@@ -146,6 +146,7 @@ detail; the run continues with the remaining cases.
 | `json_path_word_count` | `{"path": "$.summary", "min": 10, "max": 50}` | the string at the JSON path has a bounded number of words (at least one of `min`/`max` required) |
 | `json_path_unique_words` | `{"path": "$.summary", "min": 5, "max": 20}` | the string at the JSON path has a bounded number of distinct words (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `json_path_sentence_count` | `{"path": "$.summary", "min": 2, "max": 5}` | the string at the JSON path has a bounded number of sentences (at least one of `min`/`max` required) |
+| `json_path_avg_sentence_length` | `{"path": "$.summary", "min": 8, "max": 25}` | the average words per sentence of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
 | `fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is similar enough to the expected string (SequenceMatcher ratio at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
@@ -159,37 +160,38 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all fifty-eight with an example spec and a one-line
+prints all fifty-nine with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (58):
-#   exact                     {"type": "exact", "expected": "19"}  output equals the expected string
-#   avg_word_length           {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
-#   word_length_variance      {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
-#   json_path_count           {"type": "json_path_count", "path": "$.items", "min": 2, "max": 5}  the number of items at the JSON path falls in a bounded range
-#   json_path_length          {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
-#   json_path_exists          {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
-#   json_path_regex           {"type": "json_path_regex", "path": "$.result.id", "pattern": "^USR-\\d+$"}  the string at the JSON path matches the regex
-#   json_path_not_regex       {"type": "json_path_not_regex", "path": "$.message", "patterns": ["error", "fail"]}  the string at the JSON path matches none of the listed regexes
-#   json_path_contains        {"type": "json_path_contains", "path": "$.message", "substring": "hello"}  the string at the JSON path contains the substring
-#   json_path_not_contains    {"type": "json_path_not_contains", "path": "$.message", "substrings": ["as an AI", "sorry"]}  the string at the JSON path contains none of the listed substrings
-#   json_path_regex_any       {"type": "json_path_regex_any", "path": "$.message", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the string at the JSON path
-#   json_path_regex_all       {"type": "json_path_regex_all", "path": "$.message", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the string at the JSON path
-#   json_path_one_of          {"type": "json_path_one_of", "path": "$.result.status", "values": ["ok", "done", "pending"]}  the value at the JSON path equals one of the listed values
-#   json_path_not_one_of      {"type": "json_path_not_one_of", "path": "$.result.status", "values": ["failed", "error"]}  the value at the JSON path equals none of the listed values
-#   json_path_starts_with     {"type": "json_path_starts_with", "path": "$.message", "prefix": "The answer is"}  the string at the JSON path starts with the prefix
-#   json_path_ends_with       {"type": "json_path_ends_with", "path": "$.message", "suffix": "is 42"}  the string at the JSON path ends with the suffix
-#   json_path_fuzzy           {"type": "json_path_fuzzy", "path": "$.message", "expected": "hello world", "threshold": 0.8}  the string at the JSON path is similar enough to the expected string
-#   json_path_levenshtein     {"type": "json_path_levenshtein", "path": "$.message", "expected": "hello world", "threshold": 0.8}  the string at the JSON path is close enough to the expected string by edit distance
-#   json_path_word_count      {"type": "json_path_word_count", "path": "$.summary", "min": 10, "max": 50}  the string at the JSON path has a bounded number of words
-#   json_path_unique_words    {"type": "json_path_unique_words", "path": "$.summary", "min": 5, "max": 20}  the string at the JSON path has a bounded number of distinct words
-#   json_path_sentence_count  {"type": "json_path_sentence_count", "path": "$.summary", "min": 2, "max": 5}  the string at the JSON path has a bounded number of sentences
-#   keyword_order             {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
-#   regex_any                 {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
-#   regex_all                 {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
-#   judge                     {"type": "judge", "judge": "stub", "rubric": {"criteria": [{"name": "mentions hello", "must_mention": ["hello"]}]}}  a judge scores the output against a rubric
+# Scorers (59):
+#   exact                          {"type": "exact", "expected": "19"}  output equals the expected string
+#   avg_word_length                {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
+#   word_length_variance           {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
+#   json_path_count                {"type": "json_path_count", "path": "$.items", "min": 2, "max": 5}  the number of items at the JSON path falls in a bounded range
+#   json_path_length               {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
+#   json_path_exists               {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
+#   json_path_regex                {"type": "json_path_regex", "path": "$.result.id", "pattern": "^USR-\\d+$"}  the string at the JSON path matches the regex
+#   json_path_not_regex            {"type": "json_path_not_regex", "path": "$.message", "patterns": ["error", "fail"]}  the string at the JSON path matches none of the listed regexes
+#   json_path_contains             {"type": "json_path_contains", "path": "$.message", "substring": "hello"}  the string at the JSON path contains the substring
+#   json_path_not_contains         {"type": "json_path_not_contains", "path": "$.message", "substrings": ["as an AI", "sorry"]}  the string at the JSON path contains none of the listed substrings
+#   json_path_regex_any            {"type": "json_path_regex_any", "path": "$.message", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the string at the JSON path
+#   json_path_regex_all            {"type": "json_path_regex_all", "path": "$.message", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the string at the JSON path
+#   json_path_one_of               {"type": "json_path_one_of", "path": "$.result.status", "values": ["ok", "done", "pending"]}  the value at the JSON path equals one of the listed values
+#   json_path_not_one_of           {"type": "json_path_not_one_of", "path": "$.result.status", "values": ["failed", "error"]}  the value at the JSON path equals none of the listed values
+#   json_path_starts_with          {"type": "json_path_starts_with", "path": "$.message", "prefix": "The answer is"}  the string at the JSON path starts with the prefix
+#   json_path_ends_with            {"type": "json_path_ends_with", "path": "$.message", "suffix": "is 42"}  the string at the JSON path ends with the suffix
+#   json_path_fuzzy                {"type": "json_path_fuzzy", "path": "$.message", "expected": "hello world", "threshold": 0.8}  the string at the JSON path is similar enough to the expected string
+#   json_path_levenshtein          {"type": "json_path_levenshtein", "path": "$.message", "expected": "hello world", "threshold": 0.8}  the string at the JSON path is close enough to the expected string by edit distance
+#   json_path_word_count           {"type": "json_path_word_count", "path": "$.summary", "min": 10, "max": 50}  the string at the JSON path has a bounded number of words
+#   json_path_unique_words         {"type": "json_path_unique_words", "path": "$.summary", "min": 5, "max": 20}  the string at the JSON path has a bounded number of distinct words
+#   json_path_sentence_count       {"type": "json_path_sentence_count", "path": "$.summary", "min": 2, "max": 5}  the string at the JSON path has a bounded number of sentences
+#   json_path_avg_sentence_length  {"type": "json_path_avg_sentence_length", "path": "$.summary", "min": 8, "max": 25}  the average words per sentence of the string at the JSON path falls in a bounded range
+#   keyword_order                  {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
+#   regex_any                      {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
+#   regex_all                      {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
+#   judge                          {"type": "judge", "judge": "stub", "rubric": {"criteria": [{"name": "mentions hello", "must_mention": ["hello"]}]}}  a judge scores the output against a rubric
 ```
 
 The list comes from the `SCORER_TYPES` registry in
@@ -753,6 +755,49 @@ non-integer or negative bound, `min` above `max`, neither bound
 given, or a malformed path is a scorer error. The same string
 scored the same way agrees with `sentence_count` on the bare
 string — that consistency check is pinned in the tests.
+
+The `json_path_avg_sentence_length` scorer is the average-length
+counterpart of `json_path`: where that scorer checks that the
+value at a path equals an expected value,
+`json_path_avg_sentence_length` checks that a string at a path has
+sentences of a bounded average length — an agent that has to
+return a summary whose sentences stay short and punchy, a reply
+that must not ramble in long sentences, an answer that must read
+at a steady pace. Sentences are split exactly like
+`sentence_count` (non-empty segments split on runs of terminal
+punctuation, so an unterminated trailing sentence still counts
+and repeated punctuation is one terminator), and words are the
+whitespace-separated tokens of each sentence, counted the same way
+`word_count` counts words — so a token glued to its neighbour by
+punctuation with no space between them still counts inside its own
+sentence (`"one...two"` is two one-word sentences, not one word in
+two sentences). The split is deliberately naive about
+abbreviations, so `"Mr. Smith went home."` counts as two sentences
+— the same limit `sentence_count` has, inherited unchanged. It
+passes when the average falls in `[min, max]`; at least one bound
+is required, and a missing bound is unbounded on that side, so
+`{"min": 8}` only sets a floor and `{"max": 25}` only sets a
+ceiling. It uses the same path language, so `$.summary` and
+`items[0].title` both work, and the same failure modes: an output
+that is not valid JSON fails with a score of 0.0, a missing key or
+index fails the same way, and a value at the path that is not a
+string — a number, a bool, null, an object — fails too, because
+only a string has sentences to measure, so a number `42` has no
+average sentence length even though its string form would be one
+word. It gives partial credit like `avg_sentence_length`: below the
+minimum the score is `avg / min`, above the maximum it falls
+linearly to 0 at twice the maximum, so a value just outside the
+range still earns most of its weight and one wildly outside earns
+nothing; a maximum of 0 gives no partial credit above it, so any
+sentence scores 0.0. A value with no sentences has no average to
+measure: it scores 0.0 unless the minimum is 0 (or there is no
+minimum), in which case an average of 0 is in range and it passes.
+Case is irrelevant to counting words and sentences, so there is no
+`"ignore_case"` option, like `avg_sentence_length`. A non-integer
+or negative bound, `min` above `max`, neither bound given, or a
+malformed path is a scorer error. The same string scored the same
+way agrees with `avg_sentence_length` on the bare string — that
+consistency check is pinned in the tests.
 
 The JSON-subset scorer checks several fields at once where
 `json_path` checks one: `expected` is an object, and every field it
@@ -3353,3 +3398,19 @@ make demo    # run both example suites through the CLI
   error. The same string agrees with `sentence_count` on the bare
   string — the consistency check pinned in tests.~~ (done in
   v0.92.0)
+- ~~`json_path_avg_sentence_length` scorer: the average-length
+  counterpart of `json_path` — it checks that a string at a JSON
+  path has sentences of a bounded average length, e.g. a summary
+  whose sentences stay short and punchy, using the same path
+  language, with invalid JSON or a missing key failing with 0.0,
+  a non-string value at the path failing too (a number `42` has no
+  average sentence length), partial credit like
+  `avg_sentence_length` (below the minimum the score is `avg /
+  min`, above the maximum it falls linearly to 0 at twice the
+  maximum), a maximum of 0 forbidding any sentence, a value with
+  no sentences scoring 0.0 unless the minimum is 0 (or there is no
+  minimum), and a missing or non-integer or negative bound, `min`
+  above `max`, neither bound given, or a malformed path rejected
+  as a scorer error. The same string agrees with
+  `avg_sentence_length` on the bare string — the consistency check
+  pinned in tests.~~ (done in v0.93.0)

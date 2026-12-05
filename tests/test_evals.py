@@ -9849,6 +9849,385 @@ class TestJsonPathSentenceCountScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathAvgSentenceLengthScorer(unittest.TestCase):
+    def test_within_bounds_passes(self):
+        # 7 words in 2 sentences: average 3.5.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_sentence_length",
+                    "path": "$.summary",
+                    "min": 3,
+                    "max": 4,
+                }
+            ),
+            '{"summary": "One two three. Four five six seven."}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("average sentence length 3.50", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_boundaries_pass(self):
+        # 10 words in 2 sentences: average exactly 5.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_sentence_length",
+                    "path": "$.summary",
+                    "min": 5,
+                    "max": 5,
+                }
+            ),
+            '{"summary": "One two three four five. Six seven eight nine ten."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only_passes(self):
+        # 9 words in 2 sentences: average 4.5, above a 3 minimum.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "min": 3}
+            ),
+            '{"summary": "One two three four. Five six seven eight nine."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_max_only_passes(self):
+        # 4 words in 2 sentences: average 2, below a 5 maximum.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "max": 5}
+            ),
+            '{"summary": "Short one. Short two."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_below_minimum_partial_credit(self):
+        # Average 5 of a 10 minimum: halfway to the floor, score 0.5.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "min": 10}
+            ),
+            '{"summary": "One two three four five. Six seven eight nine ten."}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("below minimum 10", detail)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_fractional_average_partial_credit(self):
+        # 10 words in one sentence, 15 in the other: average 12.5
+        # of a 10 maximum, so (2*10 - 12.5) / 10 = 0.75.
+        first = " ".join(["word"] * 10) + "."
+        second = " ".join(["word"] * 15) + "."
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "max": 10}
+            ),
+            '{"summary": ' + json.dumps(f"{first} {second}") + "}",
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 0.75)
+
+    def test_zero_sentences_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "min": 2}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        # Punctuation alone is no sentence either.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "min": 1}
+            ),
+            '{"summary": "..."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_above_maximum_partial_credit(self):
+        # 9 words in 3 sentences: average 3 of a 2 maximum, so
+        # (2*2 - 3) / 2 = 0.5.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "max": 2}
+            ),
+            '{"summary": "One two three. Four five six. Seven eight nine."}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("above maximum 2", detail)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_twice_maximum_scores_zero(self):
+        # 8 words in 2 sentences: average 4, twice a 2 maximum.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "max": 2}
+            ),
+            '{"summary": "One two three four. Five six seven eight."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_zero_forbids_any_sentence(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "One sentence here."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_with_no_sentences_passes(self):
+        # No sentences has no average: it passes when the minimum
+        # is 0, because an average of 0 is in range.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "min": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_unterminated_sentence_counts(self):
+        # No terminal punctuation: one two-word sentence, average 2.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_sentence_length",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 2,
+                }
+            ),
+            '{"summary": "Hello world"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_mixed_terminators_count(self):
+        # 3 words in 3 sentences: average exactly 1.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_sentence_length",
+                    "path": "$.summary",
+                    "min": 1,
+                    "max": 1,
+                }
+            ),
+            '{"summary": "Really? Yes! Absolutely."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_repeated_punctuation_is_one_terminator(self):
+        # "Wait... Really?" is two one-word sentences, average 1.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_sentence_length",
+                    "path": "$.summary",
+                    "min": 1,
+                    "max": 1,
+                }
+            ),
+            '{"summary": "Wait... Really?"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_glued_token_counts_in_its_own_sentence(self):
+        # "one...two" is two one-word sentences, not one word in
+        # two sentences — the average is 1 either way, but the
+        # detail names the split.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_sentence_length",
+                    "path": "$.summary",
+                    "min": 1,
+                    "max": 1,
+                }
+            ),
+            '{"summary": "one...two"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("2 sentence(s)", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        # 5 words in 2 sentences: average 2.5.
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_sentence_length",
+                    "path": "items[0].title",
+                    "min": 2,
+                    "max": 3,
+                }
+            ),
+            '{"items": [{"title": "One two. Three four five."}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.summary", "min": 2}
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.missing", "min": 2}
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 has no average sentence length: only a
+        # string has sentences.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_avg_sentence_length", "path": "$.v", "min": 1}
+            ),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_avg_sentence_length", "min": 2}),
+                '{"summary": "One. Two."}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_avg_sentence_length", "path": "$.summary"}),
+                '{"summary": "One. Two."}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_avg_sentence_length",
+                        "path": "$.summary",
+                        "min": 3,
+                        "max": 1,
+                    }
+                ),
+                '{"summary": "One. Two."}',
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_avg_sentence_length",
+                        "path": "$.summary",
+                        "min": -1,
+                    }
+                ),
+                '{"summary": "One."}',
+            )
+
+    def test_non_integer_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_avg_sentence_length",
+                        "path": "$.summary",
+                        "min": 1.5,
+                    }
+                ),
+                '{"summary": "One."}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_avg_sentence_length",
+                        "path": "$.a..b",
+                        "min": 1,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_avg_sentence_length_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # avg_sentence_length on the bare string — pass, fail, and
+        # score.
+        first = " ".join(["word"] * 10) + "."
+        second = " ".join(["word"] * 15) + "."
+        for value, bounds in (
+            ("One two three. Four five six seven.", {"min": 3, "max": 4}),
+            (
+                "One two three four five. Six seven eight nine ten.",
+                {"min": 10},
+            ),
+            ("Only one.", {"min": 3}),
+            ("", {"min": 1}),
+            ("One two three four. Five six seven eight.", {"max": 2}),
+            ("Hello world", {"min": 2, "max": 2}),
+            ("Wait... Really?", {"min": 1, "max": 1}),
+            ("Really? Yes! Absolutely.", {"min": 1, "max": 1}),
+            (f"{first} {second}", {"max": 10}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_avg_sentence_length",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "avg_sentence_length", **bounds}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
