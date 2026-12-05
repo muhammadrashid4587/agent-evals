@@ -10664,6 +10664,358 @@ class TestJsonPathSentenceLengthVarianceScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathAvgWordLengthScorer(unittest.TestCase):
+    def test_within_bounds_passes(self):
+        # "hello world": 10 characters in 2 words, average 5.0.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_word_length",
+                    "path": "$.summary",
+                    "min": 4,
+                    "max": 8,
+                }
+            ),
+            '{"summary": "hello world"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("average word length 5.00 characters", detail)
+        self.assertIn("10 characters in 2 word(s)", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_boundaries_pass(self):
+        # Average exactly 5, a band collapsed to 5.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_word_length",
+                    "path": "$.summary",
+                    "min": 5,
+                    "max": 5,
+                }
+            ),
+            '{"summary": "hello world"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only_passes(self):
+        # Average 5.0, above a 4.5 minimum — fractional bounds work.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_word_length",
+                    "path": "$.summary",
+                    "min": 4.5,
+                }
+            ),
+            '{"summary": "hello world"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_max_only_passes(self):
+        # Average 5.0, below an 8 maximum.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_word_length",
+                    "path": "$.summary",
+                    "max": 8,
+                }
+            ),
+            '{"summary": "hello world"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_below_minimum_partial_credit(self):
+        # Average 5.0 of a 10 minimum: halfway there.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_word_length",
+                    "path": "$.summary",
+                    "min": 10,
+                }
+            ),
+            '{"summary": "hello world"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("below minimum 10", detail)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_fractional_average_partial_credit(self):
+        # "a bb ccc": 6 characters in 3 words, average 2.0, so
+        # 2 / 3 of a 3 minimum.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_word_length",
+                    "path": "$.summary",
+                    "min": 3,
+                }
+            ),
+            '{"summary": "a bb ccc"}',
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 2 / 3)
+
+    def test_above_maximum_partial_credit(self):
+        # Two 8-character words: average 8, so (2*6 - 8) / 6 = 2/3
+        # of a 6 maximum.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_word_length",
+                    "path": "$.summary",
+                    "max": 6,
+                }
+            ),
+            '{"summary": "aaaaaaaa bbbbbbbb"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("above maximum 6", detail)
+        self.assertAlmostEqual(score, 2 / 3)
+
+    def test_twice_maximum_scores_zero(self):
+        # One 12-character word: average 12, twice a 6 maximum.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_word_length",
+                    "path": "$.summary",
+                    "max": 6,
+                }
+            ),
+            '{"summary": "abcdefghijkl"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_no_words_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_word_length", "path": "$.summary", "min": 2}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_zero_forbids_any_word(self):
+        # Any word scores 0.0 against a 0 maximum; an empty value
+        # has an average of 0 and passes.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_word_length", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "hello"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_word_length", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_zero_with_no_words_passes(self):
+        # No words has no average: it passes when the minimum is 0,
+        # because an average of 0 is in range.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_avg_word_length", "path": "$.summary", "min": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_punctuation_counts_toward_word_length(self):
+        # "hello," is 6 characters, so "hello, world" averages 5.5.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_word_length",
+                    "path": "$.summary",
+                    "min": 5.5,
+                    "max": 5.5,
+                }
+            ),
+            '{"summary": "hello, world"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("average word length 5.50 characters", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_avg_word_length",
+                    "path": "items[0].title",
+                    "min": 4,
+                    "max": 8,
+                }
+            ),
+            '{"items": [{"title": "hello world"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_avg_word_length", "path": "$.summary", "min": 2}
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_avg_word_length", "path": "$.missing", "min": 2}
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 has no average word length: only a string
+        # has words.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_avg_word_length", "path": "$.v", "min": 1}
+            ),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_avg_word_length", "min": 2}),
+                '{"summary": "hello world"}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_avg_word_length", "path": "$.summary"}),
+                '{"summary": "hello world"}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_avg_word_length",
+                        "path": "$.summary",
+                        "min": 8,
+                        "max": 4,
+                    }
+                ),
+                '{"summary": "hello world"}',
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_avg_word_length",
+                        "path": "$.summary",
+                        "min": -1,
+                    }
+                ),
+                '{"summary": "hello"}',
+            )
+
+    def test_non_number_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_avg_word_length",
+                        "path": "$.summary",
+                        "min": "4",
+                    }
+                ),
+                '{"summary": "hello"}',
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_avg_word_length",
+                        "path": "$.summary",
+                        "min": True,
+                    }
+                ),
+                '{"summary": "hello"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_avg_word_length",
+                        "path": "$.a..b",
+                        "min": 1,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_avg_word_length_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # avg_word_length on the bare string — pass, fail, and
+        # score.
+        for value, bounds in (
+            ("hello world", {"min": 4, "max": 8}),
+            ("a bb ccc", {"min": 3}),
+            ("hello, world", {"min": 5.5, "max": 5.5}),
+            ("supercalifragilisticexpialidocious", {"max": 6}),
+            ("", {"min": 1}),
+            ("   ", {"min": 0}),
+            ("one two three four", {"min": 10}),
+            ("abcdefghijkl", {"max": 6}),
+            ("short words only here", {"min": 2.5, "max": 5}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_avg_word_length",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "avg_word_length", **bounds}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(

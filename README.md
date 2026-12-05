@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Sixty scorers: exact match, substring, contains-all,
+- Sixty-one scorers: exact match, substring, contains-all,
   contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
   numeric range, JSON-path count, JSON-path existence, JSON-path
@@ -23,7 +23,8 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   regex-all, JSON-path one-of, JSON-path not-one-of, JSON-path
   starts-with, JSON-path ends-with, JSON-path fuzzy similarity, JSON-path levenshtein similarity, JSON-path word count, JSON-path
   unique words, JSON-path sentence count, JSON-path average sentence
-  length, JSON-path sentence length variance, JSON subset, JSON equality, fuzzy similarity, levenshtein similarity, starts with, ends with, one of,
+  length, JSON-path sentence length variance, JSON-path average
+  word length, JSON subset, JSON equality, fuzzy similarity, levenshtein similarity, starts with, ends with, one of,
   length range,
   numeric range, numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
@@ -149,6 +150,7 @@ detail; the run continues with the remaining cases.
 | `json_path_sentence_count` | `{"path": "$.summary", "min": 2, "max": 5}` | the string at the JSON path has a bounded number of sentences (at least one of `min`/`max` required) |
 | `json_path_avg_sentence_length` | `{"path": "$.summary", "min": 8, "max": 25}` | the average words per sentence of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_sentence_length_variance` | `{"path": "$.summary", "min": 1, "max": 4}` | the sentence-length variance of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
+| `json_path_avg_word_length` | `{"path": "$.summary", "min": 4, "max": 8}` | the average word length in characters of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
 | `fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is similar enough to the expected string (SequenceMatcher ratio at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
@@ -162,12 +164,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all sixty with an example spec and a one-line
+prints all sixty-one with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (60):
+# Scorers (61):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   avg_word_length                     {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance                {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
@@ -191,6 +193,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_sentence_count            {"type": "json_path_sentence_count", "path": "$.summary", "min": 2, "max": 5}  the string at the JSON path has a bounded number of sentences
 #   json_path_avg_sentence_length       {"type": "json_path_avg_sentence_length", "path": "$.summary", "min": 8, "max": 25}  the average words per sentence of the string at the JSON path falls in a bounded range
 #   json_path_sentence_length_variance  {"type": "json_path_sentence_length_variance", "path": "$.summary", "min": 1, "max": 4}  the sentence-length variance of the string at the JSON path falls in a bounded range
+#   json_path_avg_word_length           {"type": "json_path_avg_word_length", "path": "$.summary", "min": 4, "max": 8}  the average word length in characters of the string at the JSON path falls in a bounded range
 #   keyword_order                       {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
 #   regex_any                           {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
 #   regex_all                           {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
@@ -851,6 +854,47 @@ non-number or negative bound, `min` above `max`, neither bound
 given, or a malformed path is a scorer error. The same string
 scored the same way agrees with `sentence_length_variance` on the
 bare string — that consistency check is pinned in the tests.
+
+The `json_path_avg_word_length` scorer is the average-word-length
+counterpart of `json_path`: where that scorer checks that the value
+at a path equals an expected value, `json_path_avg_word_length`
+checks that a string at a path has words of a bounded average
+length — an agent that has to return a summary whose words stay
+short and plain, a reply that must not lean on long jargon, an
+answer that must not read like a thesaurus. Words are the
+whitespace-separated tokens of the stripped value, counted the same
+way `word_count` counts words, and a word's length is its character
+count with punctuation attached, like `avg_word_length`, so
+`"hello,"` is 6 characters, not 5 — the tokenization is
+deliberately naive, it knows nothing about punctuation, the same
+limit `unique_words` has. The average is the total character count
+divided by the word count, so `"hello world"` averages 5.0. It
+passes when the average falls in `[min, max]`; at least one bound
+is required, and a missing bound is unbounded on that side, so
+`{"min": 4}` only sets a floor and `{"max": 8}` only sets a
+ceiling, and bounds are non-negative numbers — an average word
+length is a mean of character counts, so it can be fractional and
+is never negative. It uses the same path language, so `$.summary`
+and `items[0].title` both work, and the same failure modes: an
+output that is not valid JSON fails with a score of 0.0, a missing
+key or index fails the same way, and a value at the path that is
+not a string — a number, a bool, null, an object — fails too,
+because only a string has words to measure, so a number `42` has
+no average word length even though its string form would be one
+word. It gives partial credit like `avg_word_length`: below the
+minimum the score is `avg / min`, above the maximum it falls
+linearly to 0 at twice the maximum, so a value just outside the
+range still earns most of its weight and one wildly outside earns
+nothing; a maximum of 0 gives no partial credit above it, so any
+word scores 0.0. A value with no words has no average to measure:
+it scores 0.0 unless the minimum is 0 (or there is no minimum), in
+which case an average of 0 is in range and it passes. Case is
+irrelevant to counting word lengths, so there is no
+`"ignore_case"` option, like `avg_word_length`. A non-number or
+negative bound, `min` above `max`, neither bound given, or a
+malformed path is a scorer error. The same string scored the same
+way agrees with `avg_word_length` on the bare string — that
+consistency check is pinned in the tests.
 
 The JSON-subset scorer checks several fields at once where
 `json_path` checks one: `expected` is an object, and every field it
@@ -3484,3 +3528,18 @@ make demo    # run both example suites through the CLI
   as a scorer error. The same string agrees with
   `sentence_length_variance` on the bare string — the consistency
   check pinned in tests.~~ (done in v0.94.0)
+- ~~`json_path_avg_word_length` scorer: the average-word-length
+  counterpart of `json_path` — it checks that a string at a JSON
+  path has words of a bounded average length, e.g. a summary whose
+  words stay short and plain, using the same path language, with
+  invalid JSON or a missing key failing with 0.0, a non-string
+  value at the path failing too (a number `42` has no average word
+  length), fractional non-negative bounds, partial credit like
+  `avg_word_length` (below the minimum the score is `avg / min`,
+  above the maximum it falls linearly to 0 at twice the maximum),
+  a maximum of 0 forbidding any word, a value with no words scoring
+  0.0 unless the minimum is 0 (or there is no minimum), and a
+  non-number or negative bound, `min` above `max`, neither bound
+  given, or a malformed path rejected as a scorer error. The same
+  string agrees with `avg_word_length` on the bare string — the
+  consistency check pinned in tests.~~ (done in v0.95.0)
