@@ -15,14 +15,14 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Fifty-seven scorers: exact match, substring, contains-all,
+- Fifty-eight scorers: exact match, substring, contains-all,
   contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
   numeric range, JSON-path count, JSON-path existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
   regex-all, JSON-path one-of, JSON-path not-one-of, JSON-path
   starts-with, JSON-path ends-with, JSON-path fuzzy similarity, JSON-path levenshtein similarity, JSON-path word count, JSON-path
-  unique words, JSON subset, JSON equality, fuzzy similarity, levenshtein similarity, starts with, ends with, one of,
+  unique words, JSON-path sentence count, JSON subset, JSON equality, fuzzy similarity, levenshtein similarity, starts with, ends with, one of,
   length range,
   numeric range, numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
@@ -145,6 +145,7 @@ detail; the run continues with the remaining cases.
 | `json_path_levenshtein` | `{"path": "$.message", "expected": "hello world", "threshold": 0.8}` | the string at the JSON path is close enough to the expected string by edit distance (similarity `1 - distance / max_len` at or above `threshold`, default 0.8; optional `"ignore_case": true`) |
 | `json_path_word_count` | `{"path": "$.summary", "min": 10, "max": 50}` | the string at the JSON path has a bounded number of words (at least one of `min`/`max` required) |
 | `json_path_unique_words` | `{"path": "$.summary", "min": 5, "max": 20}` | the string at the JSON path has a bounded number of distinct words (at least one of `min`/`max` required; optional `"ignore_case": true`) |
+| `json_path_sentence_count` | `{"path": "$.summary", "min": 2, "max": 5}` | the string at the JSON path has a bounded number of sentences (at least one of `min`/`max` required) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
 | `fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is similar enough to the expected string (SequenceMatcher ratio at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
@@ -158,12 +159,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all fifty-seven with an example spec and a one-line
+prints all fifty-eight with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (57):
+# Scorers (58):
 #   exact                     {"type": "exact", "expected": "19"}  output equals the expected string
 #   avg_word_length           {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance      {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
@@ -184,6 +185,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_levenshtein     {"type": "json_path_levenshtein", "path": "$.message", "expected": "hello world", "threshold": 0.8}  the string at the JSON path is close enough to the expected string by edit distance
 #   json_path_word_count      {"type": "json_path_word_count", "path": "$.summary", "min": 10, "max": 50}  the string at the JSON path has a bounded number of words
 #   json_path_unique_words    {"type": "json_path_unique_words", "path": "$.summary", "min": 5, "max": 20}  the string at the JSON path has a bounded number of distinct words
+#   json_path_sentence_count  {"type": "json_path_sentence_count", "path": "$.summary", "min": 2, "max": 5}  the string at the JSON path has a bounded number of sentences
 #   keyword_order             {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
 #   regex_any                 {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
 #   regex_all                 {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
@@ -713,6 +715,43 @@ deduping, so `"The"` and `"the"` count as one word. A
 non-integer or negative bound, `min` above `max`, neither bound
 given, or a malformed path is a scorer error. The same string
 scored the same way agrees with `unique_words` on the bare
+string — that consistency check is pinned in the tests.
+
+The `json_path_sentence_count` scorer is the sentence-count
+counterpart of `json_path`: where that scorer checks that the
+value at a path equals an expected value,
+`json_path_sentence_count` checks that a string at a path has a
+bounded number of sentences — an agent that has to return a
+summary of at least two sentences, a reply that must fit in one
+sentence, an answer that must not ramble on for a paragraph.
+Sentences are the non-empty segments of the stripped value split
+on runs of terminal punctuation (`.`, `!`, `?`), like
+`sentence_count`, so an unterminated trailing sentence still
+counts — `"Hello world"` is one sentence, `"Hello. World."` is
+two — and repeated punctuation (`"Wait... Really?"`) is one
+terminator, not three. The split is deliberately naive: it knows
+nothing about abbreviations, so `"Mr. Smith went home."` counts
+as two sentences. It passes when the sentence count falls in
+`[min, max]`; at least one bound is required, and a missing bound
+is unbounded on that side, so `{"min": 2}` only sets a floor and
+`{"max": 5}` only sets a ceiling. It uses the same path language,
+so `$.summary` and `items[0].title` both work, and the same
+failure modes: an output that is not valid JSON fails with a score
+of 0.0, a missing key or index fails the same way, and a value at
+the path that is not a string — a number, a bool, null, an object
+— fails too, because only a string has sentences to count, so a
+number `42` has no sentence count even though its string form
+would be one word. It gives partial credit like
+`sentence_count`: below the minimum the score is `n / min` (0
+when the value has no sentences), above the maximum it falls
+linearly to 0 at twice the maximum, so a value just outside the
+range still earns most of its weight and one wildly outside earns
+nothing; a maximum of 0 gives no partial credit above it, so any
+sentence scores 0.0. Case is irrelevant to counting sentences,
+so there is no `"ignore_case"` option, like `sentence_count`. A
+non-integer or negative bound, `min` above `max`, neither bound
+given, or a malformed path is a scorer error. The same string
+scored the same way agrees with `sentence_count` on the bare
 string — that consistency check is pinned in the tests.
 
 The JSON-subset scorer checks several fields at once where
@@ -3269,3 +3308,48 @@ make demo    # run both example suites through the CLI
   error. The same string agrees with `levenshtein` on the bare
   string, and an exact match agrees with `json_path` — both
   consistency checks pinned in tests.~~ (done in v0.89.0)
+- ~~`json_path_word_count` scorer: the word-count counterpart of
+  `json_path` — it checks that a string at a JSON path has a
+  bounded number of words, e.g. a summary of 10 to 50 words,
+  using the same path language, with invalid JSON or a missing key
+  failing with 0.0, a non-string value at the path failing too (a
+  number `42` has no word count), partial credit like `word_count`
+  (below the minimum the score is `n / min`, above the maximum it
+  falls linearly to 0 at twice the maximum), a maximum of 0
+  forbidding any word, and a non-integer or negative bound, `min`
+  above `max`, neither bound given, or a malformed path rejected
+  as a scorer error. The same string agrees with `word_count` on
+  the bare string — the consistency check pinned in tests.~~
+  (done in v0.90.0)
+- ~~`json_path_unique_words` scorer: the unique-words counterpart
+  of `json_path` — it checks that a string at a JSON path has a
+  bounded number of distinct words, e.g. a summary of at least
+  five different terms, using the same path language, with invalid
+  JSON or a missing key failing with 0.0, a non-string value at the
+  path failing too (a number `42` has no distinct-word count), an
+  optional `"ignore_case": true`, partial credit like
+  `unique_words` (below the minimum the score is `n / min`, above
+  the maximum it falls linearly to 0 at twice the maximum), a
+  maximum of 0 forbidding any word, and a non-integer or negative
+  bound, `min` above `max`, neither bound given, or a malformed
+  path rejected as a scorer error. The same string agrees with
+  `unique_words` on the bare string — the consistency check pinned
+  in tests.~~ (done in v0.91.0)
+- ~~`json_path_sentence_count` scorer: the sentence-count
+  counterpart of `json_path` — it checks that a string at a JSON
+  path has a bounded number of sentences, e.g. a summary of at
+  least two sentences or a reply that must fit in one sentence,
+  with sentences split like `sentence_count` (non-empty segments
+  split on runs of terminal punctuation, so an unterminated
+  trailing sentence still counts and repeated punctuation is one
+  terminator), using the same path language, with invalid JSON or
+  a missing key failing with 0.0, a non-string value at the path
+  failing too (a number `42` has no sentence count), partial
+  credit like `sentence_count` (below the minimum the score is
+  `n / min`, above the maximum it falls linearly to 0 at twice
+  the maximum), a maximum of 0 forbidding any sentence, and a
+  missing or non-integer or negative bound, `min` above `max`,
+  neither bound given, or a malformed path rejected as a scorer
+  error. The same string agrees with `sentence_count` on the bare
+  string — the consistency check pinned in tests.~~ (done in
+  v0.92.0)

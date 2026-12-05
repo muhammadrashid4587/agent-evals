@@ -9528,6 +9528,327 @@ class TestJsonPathUniqueWordsScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathSentenceCountScorer(unittest.TestCase):
+    def test_within_bounds_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_count",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 3,
+                }
+            ),
+            '{"summary": "One sentence. Two sentences."}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("sentence count 2", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_boundaries_pass(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_count",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 2,
+                }
+            ),
+            '{"summary": "One. Two."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.summary", "min": 3}
+            ),
+            '{"summary": "One. Two. Three. Four."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_max_only_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.summary", "max": 1}
+            ),
+            '{"summary": "Just one."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_below_minimum_partial_credit(self):
+        # 1 sentence of a 2 minimum: score falls linearly to 0
+        # at 0 sentences.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.summary", "min": 2}
+            ),
+            '{"summary": "Only one."}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("below minimum 2", detail)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_zero_sentences_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.summary", "min": 2}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        # Punctuation alone is no sentence either.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.summary", "min": 1}
+            ),
+            '{"summary": "..."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_above_maximum_partial_credit(self):
+        # 3 sentences of a 2 maximum: halfway to 2x the max,
+        # so score 0.5.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.summary", "max": 2}
+            ),
+            '{"summary": "One. Two. Three."}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("above maximum 2", detail)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_twice_maximum_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.summary", "max": 2}
+            ),
+            '{"summary": "One. Two. Three. Four."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_zero_forbids_any_sentence(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "One sentence here."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_unterminated_sentence_counts(self):
+        # No terminal punctuation: still one sentence.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_count",
+                    "path": "$.summary",
+                    "min": 1,
+                    "max": 1,
+                }
+            ),
+            '{"summary": "Hello world"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_mixed_terminators_count(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_count",
+                    "path": "$.summary",
+                    "min": 3,
+                    "max": 3,
+                }
+            ),
+            '{"summary": "Really? Yes! Absolutely."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_repeated_punctuation_is_one_terminator(self):
+        # "Wait... Really?" is two sentences, not four.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_count",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 2,
+                }
+            ),
+            '{"summary": "Wait... Really?"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_sentence_count",
+                    "path": "items[0].title",
+                    "min": 3,
+                    "max": 3,
+                }
+            ),
+            '{"items": [{"title": "One. Two. Three."}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.summary", "min": 2}
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.missing", "min": 2}
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 has no sentence count: only a string
+        # has sentences.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_sentence_count", "path": "$.v", "min": 1}
+            ),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_sentence_count", "min": 2}),
+                '{"summary": "One. Two."}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_sentence_count", "path": "$.summary"}),
+                '{"summary": "One. Two."}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_sentence_count",
+                        "path": "$.summary",
+                        "min": 3,
+                        "max": 1,
+                    }
+                ),
+                '{"summary": "One. Two."}',
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_sentence_count",
+                        "path": "$.summary",
+                        "min": -1,
+                    }
+                ),
+                '{"summary": "One."}',
+            )
+
+    def test_non_integer_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_sentence_count",
+                        "path": "$.summary",
+                        "min": 1.5,
+                    }
+                ),
+                '{"summary": "One."}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_sentence_count",
+                        "path": "$.a..b",
+                        "min": 1,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_sentence_count_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # sentence_count on the bare string — pass, fail, and score.
+        for value, bounds in (
+            ("One. Two.", {"min": 2, "max": 3}),
+            ("One. Two. Three.", {"min": 2, "max": 3}),
+            ("Only one.", {"min": 2}),
+            ("", {"min": 1}),
+            ("One. Two. Three. Four.", {"max": 2}),
+            ("Hello world", {"min": 1, "max": 1}),
+            ("Wait... Really?", {"min": 2, "max": 2}),
+            ("Really? Yes! Absolutely.", {"min": 3, "max": 3}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_sentence_count",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "sentence_count", **bounds}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
