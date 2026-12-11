@@ -14,13 +14,15 @@ Design
       {"type": "contains_any", "substrings": ["hello", "hi"]}
       {"type": "not_contains", "substrings": ["as an AI", "sorry"]}
       {"type": "starts_with", "prefix": "The answer is"}
+      {"type": "not_starts_with", "prefix": "Sorry"}
       {"type": "ends_with", "suffix": "is 42"}
       {"type": "length", "min_length": 10, "max_length": 100}
 
 * The ``exact`` scorer and the string scorers (``contains``,
   ``contains_all``, ``contains_any``, ``not_contains``,
-  ``starts_with``, ``ends_with``), and the ``fuzzy``, ``not_fuzzy``,
-  ``levenshtein``, ``not_levenshtein``, ``regex``, and
+  ``starts_with``, ``not_starts_with``, ``ends_with``), and the
+  ``fuzzy``, ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``,
+  ``regex``, and
   ``contains_regex`` scorers, also accept an optional
   ``"ignore_case": true``: the expected strings and the output are
   case-folded before comparing (``regex`` and ``contains_regex``
@@ -745,6 +747,54 @@ def score_starts_with(
         f"expected output to start with {pre!r}, "
         f"matched {common} of {len(pre_cmp)} prefix characters; got {out!r}",
         score,
+    )
+
+
+def score_not_starts_with(
+    output: str, prefix: str, ignore_case: bool = False
+) -> tuple:
+    """Pass when the output does not start with the prefix string.
+
+    The not-starts-with counterpart of ``score_starts_with``:
+    where that scorer checks that the whole output opens with a
+    fixed lead-in, ``not_starts_with`` checks that it does not
+    — an agent that has to answer without opening with "Sorry",
+    a status line that must not lead with "error:", a summary
+    that must not begin with a boilerplate term. It delegates
+    to ``starts_with`` and negates it: the stripped output is
+    compared against the stripped prefix, so leading whitespace
+    in the output does not hide a forbidden lead-in. A missing
+    ``prefix`` or a non-boolean ``ignore_case`` is a scorer
+    error, like ``starts_with``. With ``ignore_case``, the
+    comparison is case-insensitive, like ``starts_with``; the
+    detail still shows the prefix as written in the spec. The
+    score complements ``starts_with`` on the same output:
+    ``1`` minus the fraction of the prefix the output matches
+    from the start, so an output that shares no opening
+    characters scores 1.0, one that nearly opens with the
+    forbidden prefix still passes but earns little, and one
+    that does open with it fails at 0.0. An empty (or
+    whitespace-only) prefix fails: every string starts with
+    it, so no string can avoid it. The pass verdict negates
+    ``starts_with`` and the score complements it, and against
+    the string at a JSON path it agrees with
+    ``json_path_not_starts_with`` the same way — those
+    consistency checks are pinned in the tests.
+    """
+    starts_passed, _, starts_score = score_starts_with(
+        output, prefix, ignore_case
+    )
+    if starts_passed:
+        return (
+            False,
+            f"expected output not to start with {prefix.strip()!r}, "
+            f"got {output.strip()!r}",
+            0.0,
+        )
+    return (
+        True,
+        f"does not start with {prefix.strip()!r}",
+        1.0 - starts_score,
     )
 
 
@@ -4945,10 +4995,11 @@ def score_json_path_not_starts_with(
     fixed lead-in, ``json_path_not_starts_with`` checks that it does
     not — an agent that has to return a message that must not open
     with "Sorry", a status field that must not lead with "error:", a
-    summary that must not begin with a boilerplate term. There is no
-    bare ``not_starts_with`` scorer, so it delegates to
-    ``starts_with`` on the extracted string and negates it: the
-    stripped value is compared against the stripped prefix, so
+    summary that must not begin with a boilerplate term. It
+    delegates to ``starts_with`` on the extracted string and
+    negates it (the bare ``not_starts_with`` scorer does the
+    same to the whole output): the stripped value is compared
+    against the stripped prefix, so
     leading whitespace in the value does not hide a forbidden
     lead-in. The path is the same dotted language ``json_path``
     uses (optional ``$`` prefix, ``[n]`` array indices), so
@@ -4970,9 +5021,9 @@ def score_json_path_not_starts_with(
     (or whitespace-only) prefix fails: every string starts with it,
     so no string can avoid it. For a valid string value the pass
     verdict negates ``json_path_starts_with`` and the score
-    complements it, and against the bare string it negates
-    ``starts_with`` the same way — those consistency checks are
-    pinned in the tests.
+    complements it, and against the bare string it agrees with
+    ``not_starts_with`` the same way — those consistency checks
+    are pinned in the tests.
     """
     if not isinstance(prefix, str):
         raise ValueError(
@@ -5905,6 +5956,8 @@ SCORER_TYPES = (
      "the output is not close to the expected string by edit distance"),
     ("starts_with", {"prefix": "The answer is"},
      "the output starts with the prefix"),
+    ("not_starts_with", {"prefix": "Sorry"},
+     "the output does not start with the prefix"),
     ("ends_with", {"suffix": "is 42"},
      "the output ends with the suffix"),
     ("one_of", {"values": ["yes", "no", "maybe"]},
@@ -5949,10 +6002,10 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_syllable_count``, ``score_regex_all``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
-    ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
+    ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_not_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
-    ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``,
+    ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``, ``not_starts_with``,
     ``ends_with``, ``one_of``) and the ``exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
     ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
@@ -7001,6 +7054,16 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         if "prefix" not in spec:
             raise ValueError("starts_with scorer requires a 'prefix' value")
         return score_starts_with(
+            output,
+            str(spec["prefix"]),
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_starts_with":
+        if "prefix" not in spec:
+            raise ValueError(
+                "not_starts_with scorer requires a 'prefix' value"
+            )
+        return score_not_starts_with(
             output,
             str(spec["prefix"]),
             _as_bool_option(spec, "ignore_case", kind),

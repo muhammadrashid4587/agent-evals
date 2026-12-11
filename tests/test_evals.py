@@ -15614,9 +15614,9 @@ class TestJsonPathNotStartsWithScorer(unittest.TestCase):
                 self.assertAlmostEqual(not_score, 1.0 - starts_score)
 
     def test_negates_starts_with_on_the_bare_string(self):
-        # There is no bare not_starts_with scorer; against the bare
-        # string this negates starts_with — verdict and complement
-        # score.
+        # Against the bare string this negates starts_with —
+        # verdict and complement score (and so agrees with the
+        # bare not_starts_with scorer).
         for value, prefix in (
             ("The answer is 42", "The answer is"),
             ("hello there", "hello world"),
@@ -17855,6 +17855,183 @@ class TestStartsWithScorer(unittest.TestCase):
         )
         self.assertTrue(ok)
         self.assertEqual(score, 1.0)
+
+
+class TestNotStartsWithScorer(unittest.TestCase):
+    def test_different_start_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_starts_with", "prefix": "Sorry"}),
+            "The answer is 42",
+        )
+        self.assertTrue(ok)
+        self.assertIn("does not start with", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_forbidden_prefix_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_starts_with", "prefix": "Sorry"}),
+            "Sorry, I cannot help",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not to start with", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_full_equality_fails(self):
+        ok, _, score = score_case(
+            _case({"type": "not_starts_with", "prefix": "hello"}), "hello"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_near_miss_passes_with_complement_credit(self):
+        # The score complements starts_with: it matches 6 of 11
+        # prefix characters, so this earns 5/11.
+        ok, _, score = score_case(
+            _case({"type": "not_starts_with", "prefix": "hello world"}),
+            "hello there",
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 5 / 11)
+
+    def test_no_common_prefix_scores_one(self):
+        ok, _, score = score_case(
+            _case({"type": "not_starts_with", "prefix": "hello"}),
+            "goodbye",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_prefix_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_starts_with"}), "hello")
+
+    def test_surrounding_whitespace_does_not_hide_prefix(self):
+        ok, _, score = score_case(
+            _case({"type": "not_starts_with", "prefix": "hello"}),
+            "  hello world\n",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_prefix_fails(self):
+        # Every string starts with "", so no string can avoid it.
+        ok, _, score = score_case(
+            _case({"type": "not_starts_with", "prefix": ""}),
+            "anything at all",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_whitespace_only_prefix_fails(self):
+        ok, _, score = score_case(
+            _case({"type": "not_starts_with", "prefix": "   "}),
+            "anything at all",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_starts_with",
+                    "prefix": "sorry",
+                    "ignore_case": True,
+                }
+            ),
+            "Sorry, no",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case_partial_credit(self):
+        # Case-folded, "SORRY, no" matches 7 of the 10 prefix
+        # characters ("sorry, "), so the complement is 0.3.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_starts_with",
+                    "prefix": "sorry, yes",
+                    "ignore_case": True,
+                }
+            ),
+            "SORRY, no",
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 0.3)
+
+    def test_case_matters_without_ignore_case(self):
+        ok, _, score = score_case(
+            _case({"type": "not_starts_with", "prefix": "sorry"}),
+            "Sorry, no",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_starts_with",
+                        "prefix": "hello",
+                        "ignore_case": "yes",
+                    }
+                ),
+                "hello",
+            )
+
+    def test_negates_starts_with(self):
+        # The verdict negates starts_with and the score
+        # complements it.
+        for value, prefix in (
+            ("The answer is 42", "The answer is"),
+            ("hello there", "hello world"),
+            ("goodbye", "hello"),
+            ("anything at all", ""),
+            ("Sorry, no", "sorry"),
+            ("hello", "hello"),
+        ):
+            with self.subTest(value=value, prefix=prefix):
+                not_ok, _, not_score = score_case(
+                    _case({"type": "not_starts_with", "prefix": prefix}),
+                    value,
+                )
+                starts_ok, _, starts_score = score_case(
+                    _case({"type": "starts_with", "prefix": prefix}),
+                    value,
+                )
+                self.assertEqual(not_ok, not starts_ok)
+                self.assertAlmostEqual(not_score, 1.0 - starts_score)
+
+    def test_agrees_with_json_path_not_starts_with(self):
+        # Against the string at a JSON path this agrees with
+        # json_path_not_starts_with — verdict and complement
+        # score.
+        for value, prefix in (
+            ("The answer is 42", "Sorry"),
+            ("Sorry, I cannot help", "Sorry"),
+            ("hello there", "hello world"),
+            ("anything at all", ""),
+            ("hello", "hello"),
+        ):
+            with self.subTest(value=value, prefix=prefix):
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_starts_with", "prefix": prefix}),
+                    value,
+                )
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_starts_with",
+                            "path": "$.message",
+                            "prefix": prefix,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                self.assertEqual(bare_ok, path_ok)
+                self.assertAlmostEqual(bare_score, path_score)
 
 
 class TestEndsWithScorer(unittest.TestCase):
