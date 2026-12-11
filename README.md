@@ -165,6 +165,7 @@ detail; the run continues with the remaining cases.
 | `json_path_contains_any` | `{"path": "$.summary", "substrings": ["hello", "hi"]}` | the string at the JSON path contains at least one listed substring (empty list fails; optional `"ignore_case": true`) |
 | `json_path_not_starts_with` | `{"path": "$.message", "prefix": "Sorry"}` | the string at the JSON path does not start with the prefix (score complements `json_path_starts_with`; an empty prefix fails; optional `"ignore_case": true`) |
 | `json_path_not_ends_with` | `{"path": "$.message", "suffix": "etc."}` | the string at the JSON path does not end with the suffix (score complements `json_path_ends_with`; an empty suffix fails; optional `"ignore_case": true`) |
+| `json_path_not_fuzzy` | `{"path": "$.message", "expected": "hello world", "threshold": 0.8}` | the string at the JSON path is not similar to the expected string (SequenceMatcher ratio below `threshold`, default 0.8; score complements `json_path_fuzzy`; optional `"ignore_case": true`) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
 | `fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is similar enough to the expected string (SequenceMatcher ratio at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
@@ -178,12 +179,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all seventy-four with an example spec and a one-line
+prints all seventy-five with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (74):
+# Scorers (75):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   avg_word_length                     {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance                {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
@@ -221,6 +222,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_contains_any              {"type": "json_path_contains_any", "path": "$.summary", "substrings": ["hello", "hi"]}  the string at the JSON path contains at least one listed substring
 #   json_path_not_starts_with           {"type": "json_path_not_starts_with", "path": "$.message", "prefix": "Sorry"}  the string at the JSON path does not start with the prefix
 #   json_path_not_ends_with             {"type": "json_path_not_ends_with", "path": "$.message", "suffix": "etc."}  the string at the JSON path does not end with the suffix
+#   json_path_not_fuzzy                 {"type": "json_path_not_fuzzy", "path": "$.message", "expected": "hello world", "threshold": 0.8}  the string at the JSON path is not similar to the expected string
 #   keyword_order                       {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
 #   regex_any                           {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
 #   regex_all                           {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
@@ -1424,6 +1426,43 @@ error. For a valid string value the pass verdict negates
 against the bare string it negates `ends_with` the same way
 — both consistency checks are pinned in the tests.
 
+
+The `json_path_not_fuzzy` scorer is the not-fuzzy counterpart
+of `json_path_fuzzy`: where that scorer checks that a string at
+a path is similar enough to an expected string,
+`json_path_not_fuzzy` checks that it is not — an agent that has
+to return a fresh message that must not read like a canned
+`hello world`, a summary that must not echo the reference
+answer, a title that must differ from a forbidden one by more
+than a word. There is no bare `not_fuzzy` scorer, so it
+delegates to `fuzzy` on the extracted string and negates it:
+similarity is `difflib`'s SequenceMatcher ratio on the stripped
+strings, like `fuzzy`, and the case passes when the ratio falls
+below `threshold` (default 0.8, must be in [0, 1]). It uses the
+same path language, so `$.message` and `items[0].name` both
+work, and the same failure modes as `json_path_fuzzy`: an
+output that is not valid JSON fails with a score of 0.0, a
+missing key or index fails the same way, and a value at the
+path that is not a string — a number, a bool, null, an object
+— fails too, because only a string has text to compare, so a
+number `42` is not cleared of resembling `"42"` even though its
+string form would. It accepts an optional `"ignore_case":
+true`, case-folding both the expected string and the value
+like `fuzzy`. The score complements `json_path_fuzzy` on the
+same value: `1` minus the similarity ratio, so a wholly
+dissimilar value scores 1.0, one that nearly reaches the
+threshold still passes but earns little, and an exact match
+fails at 0.0. A `threshold` of 0 fails every string value,
+because every ratio reaches it, and an empty `expected` fails
+only an empty value at the path, the one string similar to it.
+A missing `path` or `expected`, a non-string `expected`, a
+non-numeric `threshold`, a `threshold` outside [0, 1], a
+malformed path, or a non-boolean `ignore_case` is a scorer
+error. For a valid string value the pass verdict negates
+`json_path_fuzzy` and the score complements it, and against
+the bare string it negates `fuzzy` the same way — both
+consistency checks are pinned in the tests.
+
 The JSON-subset scorer checks several fields at once where
 `json_path` checks one: `expected` is an object, and every field it
 names must be present in the output JSON with a matching value,
@@ -2129,7 +2168,7 @@ error too. It is all-or-nothing: 1.0 on a match, 0.0 otherwise.
 
 The `exact` scorer and the eight string scorers — `contains`, `contains_all`,
 `contains_any`, `not_contains`, `count`, `starts_with`, `ends_with`, `one_of` — and the
-`fuzzy`, `levenshtein`, `regex`, `regex_count`, `regex_any`, `regex_all`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, `json_path_keyword_order`, `json_path_contains_all`, `json_path_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
+`fuzzy`, `levenshtein`, `regex`, `regex_count`, `regex_any`, `regex_all`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, `json_path_keyword_order`, `json_path_contains_all`, `json_path_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
 `{"type": "exact", "expected": "Hello", "ignore_case": true}`.
 When set, the expected strings and the output are case-folded
@@ -4284,9 +4323,27 @@ make demo    # run both example suites through the CLI
   `json_path_ends_with` at the path, with the score
   complementing both — the consistency checks pinned in
   tests.~~ (done in v1.8.0)
-- `json_path_not_fuzzy` scorer: the not-fuzzy counterpart of
+- ~~`json_path_not_fuzzy` scorer: the not-fuzzy counterpart of
   `json_path_fuzzy` — it checks that a string at a JSON path
   is not similar to an expected string (similarity below the
   threshold), using the same path language, with the same
-  failure modes as `json_path_fuzzy`, and negation and
-  complement-score consistency checks pinned in tests.
+  failure modes as `json_path_fuzzy`, the score complementing
+  `json_path_fuzzy` (`1` minus the similarity ratio), a
+  `threshold` of 0 failing every string value, an empty
+  `expected` failing only an empty value, an optional
+  `"ignore_case"` that folds expected and value before
+  comparing, and a missing `path` or `expected`, a non-string
+  `expected`, a non-numeric or out-of-range `threshold`, a
+  non-boolean `ignore_case`, or a malformed path rejected as a
+  scorer error. There is no bare `not_fuzzy` scorer, so the
+  verdict negates `fuzzy` on the bare string and
+  `json_path_fuzzy` at the path, with the score complementing
+  both — the consistency checks pinned in tests.~~ (done in
+  v1.9.0)
+- `json_path_not_levenshtein` scorer: the not-levenshtein
+  counterpart of `json_path_levenshtein` — it checks that a
+  string at a JSON path is not close to an expected string by
+  edit distance (similarity below the threshold), using the
+  same path language, with the same failure modes as
+  `json_path_levenshtein`, and negation and complement-score
+  consistency checks pinned in tests.

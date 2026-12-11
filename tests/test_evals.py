@@ -15963,6 +15963,392 @@ class TestJsonPathNotEndsWithScorer(unittest.TestCase):
                 self.assertAlmostEqual(not_score, 1.0 - bare_score)
 
 
+
+class TestJsonPathNotFuzzyScorer(unittest.TestCase):
+    def test_dissimilar_value_passes_with_complement_credit(self):
+        # The score complements json_path_fuzzy: the similarity
+        # ratio is 7/12, so this earns 5/12.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "hello world",
+                }
+            ),
+            '{"message": "goodbye world"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("similarity 0.58 < threshold 0.80", detail)
+        self.assertIn("$.message", detail)
+        self.assertAlmostEqual(score, 5 / 12)
+
+    def test_similar_value_fails_with_complement_credit(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "hello world",
+                }
+            ),
+            '{"message": "hello worlds"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("not to be similar to", detail)
+        self.assertIn("similarity 0.96", detail)
+        self.assertAlmostEqual(score, 1 / 23)
+
+    def test_exact_match_fails_at_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "hello world",
+                }
+            ),
+            '{"message": "hello world"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_threshold_is_respected(self):
+        # A stricter threshold makes the same near-match pass;
+        # a looser one makes it fail. The complement score is
+        # the same either way.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "hello world",
+                    "threshold": 0.99,
+                }
+            ),
+            '{"message": "hello worlds"}',
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 1 / 23)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "hello world",
+                    "threshold": 0.95,
+                }
+            ),
+            '{"message": "hello worlds"}',
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 1 / 23)
+
+    def test_threshold_zero_fails_everything(self):
+        # Every ratio reaches 0, so no string is dissimilar
+        # enough — the complement score still applies.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "hello",
+                    "threshold": 0,
+                }
+            ),
+            '{"message": "anything"}',
+        )
+        self.assertFalse(ok)
+        self.assertGreater(score, 0.0)
+        self.assertLess(score, 1.0)
+
+    def test_threshold_out_of_range_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_fuzzy",
+                        "path": "$.message",
+                        "expected": "hello world",
+                        "threshold": 1.5,
+                    }
+                ),
+                '{"message": "hello world"}',
+            )
+
+    def test_non_numeric_threshold_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_fuzzy",
+                        "path": "$.message",
+                        "expected": "hello world",
+                        "threshold": "high",
+                    }
+                ),
+                '{"message": "hello world"}',
+            )
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "hello world",
+                    "ignore_case": True,
+                }
+            ),
+            '{"message": "HELLO WORLD"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_case_matters_without_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "hello world",
+                }
+            ),
+            '{"message": "HELLO WORLD"}',
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 10 / 11)
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_fuzzy",
+                        "path": "$.message",
+                        "expected": "hello",
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_empty_expected_fails_only_empty_value(self):
+        # Like fuzzy negated: an empty expected is similar only
+        # to an empty value, so only that fails.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "",
+                }
+            ),
+            '{"message": ""}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "",
+                }
+            ),
+            '{"message": "hello"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_surrounding_whitespace_does_not_hide_similarity(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "hello world",
+                }
+            ),
+            '{"message": "  hello world  \\n"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "items[0].name",
+                    "expected": "USR-9999",
+                }
+            ),
+            '{"items": [{"name": "completely different"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.message",
+                    "expected": "hello",
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.missing",
+                    "expected": "hello",
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 is not cleared of resembling "42": only a
+        # string has text to compare.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_fuzzy",
+                    "path": "$.v",
+                    "expected": "42",
+                }
+            ),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_fuzzy",
+                        "expected": "hello",
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_missing_expected_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_fuzzy",
+                        "path": "$.message",
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_non_string_expected_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_fuzzy",
+                        "path": "$.message",
+                        "expected": 42,
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_fuzzy",
+                        "path": "$.a..b",
+                        "expected": "hello",
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_negates_json_path_fuzzy(self):
+        # For a valid string value the verdict negates
+        # json_path_fuzzy and the score complements it.
+        for value, expected in (
+            ("hello world", "hello world"),
+            ("hello worlds", "hello world"),
+            ("goodbye world", "hello world"),
+            ("say hello world", "hello world"),
+            ("", ""),
+            ("hello", ""),
+        ):
+            with self.subTest(value=value, expected=expected):
+                output = '{"message": ' + json.dumps(value) + "}"
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_fuzzy",
+                            "path": "$.message",
+                            "expected": expected,
+                        }
+                    ),
+                    output,
+                )
+                fuzzy_ok, _, fuzzy_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_fuzzy",
+                            "path": "$.message",
+                            "expected": expected,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not fuzzy_ok)
+                self.assertAlmostEqual(not_score, 1.0 - fuzzy_score)
+
+    def test_negates_fuzzy_on_the_bare_string(self):
+        # There is no bare not_fuzzy scorer; against the bare
+        # string this negates fuzzy — verdict and complement
+        # score.
+        for value, expected in (
+            ("hello world", "hello world"),
+            ("hello worlds", "hello world"),
+            ("goodbye world", "hello world"),
+        ):
+            with self.subTest(value=value):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_fuzzy",
+                            "path": "$.message",
+                            "expected": expected,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "fuzzy", "expected": expected}),
+                    value,
+                )
+                self.assertEqual(not_ok, not bare_ok)
+                self.assertAlmostEqual(not_score, 1.0 - bare_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(

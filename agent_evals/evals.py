@@ -5090,6 +5090,93 @@ def score_json_path_not_ends_with(
     )
 
 
+def score_json_path_not_fuzzy(
+    output: str,
+    path: str,
+    expected: Any,
+    threshold: float = 0.8,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON is not
+    similar enough to an expected string.
+
+    The not-fuzzy counterpart of ``score_json_path_fuzzy``: where
+    that scorer checks that a string at a path is similar enough to
+    an expected string, ``json_path_not_fuzzy`` checks that it is
+    not — an agent that has to return a fresh message that must not
+    read like a canned "hello world", a summary that must not echo
+    the reference answer, a title that must differ from a forbidden
+    one by more than a word. There is no bare ``not_fuzzy`` scorer,
+    so it delegates to ``fuzzy`` on the extracted string and
+    negates it: similarity is :class:`difflib.SequenceMatcher`'s
+    ratio on the stripped strings, like ``fuzzy`` — deterministic,
+    standard library only, no model — and the case passes when the
+    ratio falls below ``threshold`` (default 0.8), which must be in
+    [0, 1]. The path is the same dotted language ``json_path``
+    uses (optional ``$`` prefix, ``[n]`` array indices), so
+    ``$.message`` and ``items[0].name`` both work. An output that is
+    not valid JSON fails with a score of 0.0, a missing key or index
+    fails the same way, and a value at the path that is not a
+    string — a number, a bool, null, an object — fails too, because
+    only a string has text to compare, so a number ``42`` is not
+    cleared of resembling ``"42"`` even though its string form
+    would. A malformed path, a missing or non-string ``expected``,
+    a non-numeric ``threshold``, or a ``threshold`` outside [0, 1]
+    is a scorer error, like ``json_path_fuzzy``. With
+    ``ignore_case``, both strings are case-folded before the ratio
+    is computed, like ``fuzzy``. The score complements
+    ``json_path_fuzzy`` on the same value: ``1`` minus the
+    similarity ratio, so a wholly dissimilar value scores 1.0, one
+    that nearly reaches the threshold still passes but earns
+    little, and an exact match fails at 0.0. A ``threshold`` of 0
+    fails every string value, because every ratio reaches it, and
+    an empty ``expected`` fails only an empty value at the path,
+    the one string similar to it. For a valid string value the
+    pass verdict negates ``json_path_fuzzy`` and the score
+    complements it, and against the bare string it negates
+    ``fuzzy`` the same way — those consistency checks are pinned
+    in the tests.
+    """
+    if not isinstance(expected, str):
+        raise ValueError(
+            "json_path_not_fuzzy scorer requires a string "
+            "'expected', "
+            f"got {type(expected).__name__}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    fuzzy_passed, _, ratio = score_fuzzy(
+        extracted, expected, threshold, ignore_case
+    )
+    if fuzzy_passed:
+        return (
+            False,
+            f"expected {path} not to be similar to "
+            f"{expected.strip()!r}: similarity {ratio:.2f} >= "
+            f"threshold {float(threshold):.2f}",
+            1.0 - ratio,
+        )
+    return (
+        True,
+        f"similarity {ratio:.2f} < threshold "
+        f"{float(threshold):.2f} at {path}",
+        1.0 - ratio,
+    )
+
+
 def _count_leaves(value: Any) -> int:
     """Count the scalar leaves in an expected JSON value: one per
     scalar, the sum of the elements for a list, the sum of the values
@@ -5601,6 +5688,8 @@ SCORER_TYPES = (
      "the string at the JSON path does not start with the prefix"),
     ("json_path_not_ends_with", {"path": "$.message", "suffix": "etc."},
      "the string at the JSON path does not end with the suffix"),
+    ("json_path_not_fuzzy", {"path": "$.message", "expected": "hello world", "threshold": 0.8},
+     "the string at the JSON path is not similar to the expected string"),
     ("json_subset", {"expected": {"status": "ok", "total": 42}},
      "the output JSON contains every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
@@ -5655,13 +5744,13 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_syllable_count``, ``score_regex_all``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
-    ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, and ``score_judge``). ``judges`` is the registry of judge callables
+    ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``,
     ``ends_with``, ``one_of``) and the ``exact``, ``fuzzy``,
     ``levenshtein``, ``regex``,
-    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``unique_words``, and
+    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
@@ -6610,6 +6699,23 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             output,
             str(spec["path"]),
             spec["suffix"],
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_not_fuzzy":
+        if "path" not in spec:
+            raise ValueError(
+                "json_path_not_fuzzy scorer requires a 'path'"
+            )
+        if "expected" not in spec:
+            raise ValueError(
+                "json_path_not_fuzzy scorer requires an "
+                "'expected' value"
+            )
+        return score_json_path_not_fuzzy(
+            output,
+            str(spec["path"]),
+            spec["expected"],
+            float(spec.get("threshold", 0.8)),
             _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "json_subset":
