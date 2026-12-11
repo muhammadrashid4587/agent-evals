@@ -19,6 +19,7 @@ Design
       {"type": "not_ends_with", "suffix": "etc."}
       {"type": "one_of", "values": ["yes", "no", "maybe"]}
       {"type": "not_one_of", "values": ["failed", "error"]}
+      {"type": "not_regex", "patterns": ["error", "fail"]}
       {"type": "length", "min_length": 10, "max_length": 100}
 
 * The ``exact`` scorer and the string scorers (``contains``,
@@ -26,10 +27,11 @@ Design
   ``starts_with``, ``not_starts_with``, ``ends_with``,
   ``not_ends_with``, ``one_of``, ``not_one_of``), and the
   ``fuzzy``, ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``,
-  ``regex``, and
+  ``regex``, ``regex_count``, ``regex_any``, ``regex_all``,
+  ``not_regex``, and
   ``contains_regex`` scorers, also accept an optional
   ``"ignore_case": true``: the expected strings and the output are
-  case-folded before comparing (``regex`` and ``contains_regex``
+  case-folded before comparing (the regex scorers
   match with ``re.IGNORECASE``), so ``"Hello"``
   matches ``"hello"``. Scores and partial credit are unchanged;
   the option defaults to off, and a non-boolean value is a scorer
@@ -1351,6 +1353,68 @@ def score_regex_all(
         False,
         "patterns did not match: "
         + ", ".join(repr(p) for p in missing),
+        score,
+    )
+
+
+def score_not_regex(
+    output: str, patterns: list, ignore_case: bool = False
+) -> tuple:
+    """Pass when none of the listed regexes matches the output.
+
+    The bare not-regex counterpart of ``score_regex``, mirroring
+    ``json_path_not_regex`` on the whole output: where ``regex``
+    checks that a pattern matches, this one checks that none of
+    several patterns does — an answer that must not look like an
+    error code, a status that must not read ``fail`` or ``error``,
+    a summary that must not contain a forbidden token shape. The
+    patterns match anywhere in the output, like ``regex_all``
+    (``re.search``), so ``^USR-\\d+$`` anchors the whole output
+    while ``\\d+`` only needs digits somewhere in it; an empty
+    pattern matches everywhere, so it always fails. An empty
+    ``patterns`` list passes vacuously, like ``regex_all`` and
+    ``not_contains``: there is nothing forbidden to find. Partial
+    credit like ``not_contains``: the score is the fraction of
+    listed patterns that did not match, so an output that trips
+    one of four forbidden patterns still earns most of its
+    weight, and a case only counts as passed when no listed
+    pattern matched (score 1.0). Every pattern is compiled up
+    front, so an invalid regex is a scorer error even when an
+    earlier pattern already matched, and a non-string pattern is
+    one too, like ``contains_regex``. A missing or non-list
+    ``patterns``, or a non-boolean ``ignore_case``, is a scorer
+    error. With ``ignore_case``, the match is case-insensitive
+    (``re.IGNORECASE``). The pass verdict negates ``regex_any``
+    on the same patterns (empty list included), the score
+    complements ``regex_all``, a single pattern negates
+    ``regex``, and against the string at a JSON path it agrees
+    with ``json_path_not_regex`` — those consistency checks are
+    pinned in the tests.
+    """
+    flags = re.IGNORECASE if ignore_case else 0
+    compiled = []
+    for pattern in patterns:
+        if not isinstance(pattern, str):
+            raise ValueError(
+                "not_regex scorer requires string 'patterns', "
+                f"got {type(pattern).__name__}"
+            )
+        try:
+            compiled.append((pattern, re.compile(pattern, flags)))
+        except re.error as exc:
+            raise ValueError(f"invalid regex {pattern!r}: {exc}") from exc
+    if not patterns:
+        return True, "no patterns matched", 1.0
+    matched = [
+        pattern for pattern, regex in compiled
+        if regex.search(output) is not None
+    ]
+    score = (len(patterns) - len(matched)) / len(patterns)
+    if not matched:
+        return True, "no patterns matched", 1.0
+    return (
+        False,
+        "patterns matched: " + ", ".join(repr(p) for p in matched),
         score,
     )
 
@@ -5935,6 +5999,8 @@ SCORER_TYPES = (
      "at least one of the listed regexes matches anywhere in the output"),
     ("regex_all", {"patterns": [r"^\d+$", "yes|no"]},
      "every listed regex matches anywhere in the output"),
+    ("not_regex", {"patterns": [r"error", r"fail"]},
+     "the output matches none of the listed regexes"),
     ("word_count", {"min": 10, "max": 50},
      "the output has a bounded number of words"),
     ("unique_words", {"min": 5, "max": 20},
@@ -6104,7 +6170,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_sentence_count``, ``score_avg_sentence_length``,
     ``score_sentence_length_variance``, ``score_avg_word_length``,
     ``score_word_length_variance``, ``score_readability``,
-    ``score_syllable_count``, ``score_regex_all``,
+    ``score_syllable_count``, ``score_regex_all``, ``score_not_regex``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
     ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_not_starts_with``, ``score_ends_with``, ``score_not_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
@@ -6113,14 +6179,14 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``, ``not_starts_with``,
     ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
-    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
+    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
     ``"ignore_case": true`` in the spec:
     both the expected strings and the output are case-folded before
     comparing (``regex``, ``contains_regex``, ``regex_count``,
-    ``regex_any``, and ``regex_all`` match with
+    ``regex_any``, ``regex_all``, and ``not_regex`` match with
     ``re.IGNORECASE``), so
     ``"Hello"`` matches ``"hello"``; scores and partial credit are
     unchanged, and a non-boolean value is a scorer error."""
@@ -6243,6 +6309,15 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         if not isinstance(patterns, list):
             raise ValueError("regex_all scorer requires a 'patterns' list")
         return score_regex_all(
+            output,
+            patterns,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_regex":
+        patterns = spec.get("patterns")
+        if not isinstance(patterns, list):
+            raise ValueError("not_regex scorer requires a 'patterns' list")
+        return score_not_regex(
             output,
             patterns,
             _as_bool_option(spec, "ignore_case", kind),
