@@ -4219,6 +4219,82 @@ def score_json_path_readability(
     return passed, f"{detail} at {path}", score
 
 
+def score_json_path_syllable_count(
+    output: str,
+    path: str,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON has a
+    bounded number of syllables.
+
+    The syllable-count counterpart of ``score_json_path``: where that
+    scorer checks that the value at a path equals an expected value,
+    ``json_path_syllable_count`` checks that a string at a path has a
+    bounded syllable count — an agent that has to return a summary of
+    a spoken length, a reply that must fit in a breath, an answer
+    that must not drone on in long words. Syllables are counted with
+    the same naive heuristic ``syllable_count`` uses
+    (:func:`_count_syllables`): a syllable is a run of vowel letters,
+    a silent trailing ``e`` does not count unless it is the word's
+    only vowel, and a trailing ``le`` after a consonant is its own
+    syllable — so ``"cake"`` is one syllable, ``"table"`` is two, and
+    ``"beautiful"`` is three. Words are the whitespace-separated
+    tokens of the stripped value, like ``syllable_count``, and a token
+    with no letters at all (``"42"``) has no syllables, so a
+    number-heavy value can have fewer syllables than words. The path
+    is the same dotted language ``json_path`` uses (optional ``$``
+    prefix, ``[n]`` array indices), so ``$.summary`` and
+    ``items[0].title`` both work. At least one bound is required, and
+    a missing bound is unbounded on that side, so ``{"min": 5}`` only
+    sets a floor and ``{"max": 20}`` only sets a ceiling; bounds are
+    non-negative integers, since a syllable count is a whole number.
+    An output that is not valid JSON fails with a score of 0.0, a
+    missing key or index fails the same way, and a value at the path
+    that is not a string — a number, a bool, null, an object — fails
+    too, because only a string has syllables to count, so a number
+    ``42`` has no syllable count even though its string form would be
+    one word. A malformed path is a scorer error. It gives partial
+    credit like ``syllable_count``: below the minimum the score is
+    ``n / min`` (0 when the value has no syllables), above the maximum
+    it falls linearly to 0 at twice the maximum, so a value just
+    outside the range still earns most of its weight and one wildly
+    outside earns nothing. A maximum of 0 gives no partial credit
+    above it: any syllable scores 0.0. Case is irrelevant to counting
+    syllables, so there is no ``ignore_case`` option, like
+    ``syllable_count``. A non-integer or negative bound, ``min``
+    above ``max``, or neither bound given is a scorer error. The same
+    string scored the same way agrees with ``syllable_count`` on the
+    bare string — that consistency check is pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "json_path_syllable_count scorer requires at least one of 'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "json_path_syllable_count scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    passed, detail, score = score_syllable_count(extracted, minimum, maximum)
+    return passed, f"{detail} at {path}", score
+
+
 def _count_leaves(value: Any) -> int:
     """Count the scalar leaves in an expected JSON value: one per
     scalar, the sum of the elements for a list, the sum of the values
@@ -4708,6 +4784,8 @@ SCORER_TYPES = (
      "the word-length variance of the string at the JSON path falls in a bounded range"),
     ("json_path_readability", {"path": "$.summary", "min": 60, "max": 90},
      "the Flesch reading ease of the string at the JSON path falls in a bounded range"),
+    ("json_path_syllable_count", {"path": "$.summary", "min": 5, "max": 20},
+     "the string at the JSON path has a bounded number of syllables"),
     ("json_subset", {"expected": {"status": "ok", "total": 42}},
      "the output JSON contains every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
@@ -4762,7 +4840,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_syllable_count``, ``score_regex_all``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
-    ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, and ``score_judge``). ``judges`` is the registry of judge callables
+    ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``,
@@ -5520,6 +5598,26 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_json_path_readability(
+            output,
+            str(spec["path"]),
+            minimum,
+            maximum,
+        )
+    if kind == "json_path_syllable_count":
+        if "path" not in spec:
+            raise ValueError("json_path_syllable_count scorer requires a 'path'")
+        minimum = _as_length_bound(spec, "min", kind)
+        maximum = _as_length_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "json_path_syllable_count scorer requires at least one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "json_path_syllable_count scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_json_path_syllable_count(
             output,
             str(spec["path"]),
             minimum,

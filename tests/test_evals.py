@@ -11760,6 +11760,369 @@ class TestJsonPathReadabilityScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathSyllableCountScorer(unittest.TestCase):
+    def test_within_bounds_passes(self):
+        # "The cat sat. The dog ran." — 6 syllables: The, cat, sat,
+        # The, dog, ran are one syllable each.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_syllable_count",
+                    "path": "$.summary",
+                    "min": 5,
+                    "max": 20,
+                }
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("syllable count 6", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_multi_syllable_words(self):
+        # "Reading is beautiful and easy." — 9 syllables: Reading 2,
+        # is 1, beautiful 3, and 1, easy 2.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_syllable_count",
+                    "path": "$.summary",
+                    "min": 5,
+                    "max": 20,
+                }
+            ),
+            '{"summary": "Reading is beautiful and easy."}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("syllable count 9", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_boundary_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_syllable_count",
+                    "path": "$.summary",
+                    "min": 6,
+                    "max": 6,
+                }
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "min": 5}
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_max_only_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "max": 20}
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_below_minimum_partial_credit(self):
+        # 6 syllables of a 10 minimum: 6 / 10 = 0.6.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "min": 10}
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("below minimum 10", detail)
+        self.assertAlmostEqual(score, 0.6)
+
+    def test_above_maximum_partial_credit(self):
+        # 6 syllables of a 5 maximum: (2*5 - 6) / 5 = 0.8.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "max": 5}
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("above maximum 5", detail)
+        self.assertAlmostEqual(score, 0.8)
+
+    def test_twice_maximum_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "max": 3}
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_no_syllables_scores_zero(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "min": 5}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("syllable count 0", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_max_zero_forbids_any_syllable(self):
+        # Any syllable scores 0.0 against a 0 maximum; an empty
+        # value has no syllables and passes.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "The cat sat."}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_no_syllables_passes_when_min_zero(self):
+        # No syllables has no count to fail on: it passes when the
+        # minimum is 0, because 0 is in range, and when there is no
+        # minimum at all.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "min": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "max": 5}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_number_heavy_value_has_no_syllables(self):
+        # Tokens with no letters have no syllables, like
+        # syllable_count: "42 43" is 0 syllables, not 2.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "min": 1}
+            ),
+            '{"summary": "42 43"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("syllable count 0", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_syllable_count",
+                    "path": "items[0].title",
+                    "min": 5,
+                    "max": 20,
+                }
+            ),
+            '{"items": [{"title": "The cat sat. The dog ran."}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.summary", "min": 5}
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_syllable_count", "path": "$.missing", "min": 5}
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 has no syllables: only a string has words.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_syllable_count", "path": "$.v", "min": 5}),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_syllable_count", "min": 5}),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_syllable_count", "path": "$.summary"}),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_syllable_count",
+                        "path": "$.summary",
+                        "min": 20,
+                        "max": 5,
+                    }
+                ),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_non_integer_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_syllable_count",
+                        "path": "$.summary",
+                        "min": "many",
+                    }
+                ),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_syllable_count",
+                        "path": "$.summary",
+                        "min": True,
+                    }
+                ),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_syllable_count",
+                        "path": "$.summary",
+                        "min": -1,
+                    }
+                ),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_non_integral_float_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_syllable_count",
+                        "path": "$.summary",
+                        "min": 2.5,
+                    }
+                ),
+                '{"summary": "The cat sat."}',
+            )
+
+    def test_integral_float_bound_accepted(self):
+        # A float bound that is integral (5.0) is the same bound as 5.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_syllable_count",
+                    "path": "$.summary",
+                    "min": 5.0,
+                }
+            ),
+            '{"summary": "The cat sat. The dog ran."}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_syllable_count",
+                        "path": "$.a..b",
+                        "min": 5,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_syllable_count_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # syllable_count on the bare string — pass, fail, and score.
+        for value, bounds in (
+            ("The cat sat. The dog ran.", {"min": 5, "max": 20}),
+            ("Reading is beautiful and easy.", {"min": 5, "max": 20}),
+            ("The table is stable.", {"min": 6, "max": 6}),
+            ("The cat sat. The dog ran.", {"min": 10}),
+            ("The cat sat. The dog ran.", {"max": 5}),
+            ("The cat sat. The dog ran.", {"max": 3}),
+            ("", {"min": 5}),
+            ("   ", {"min": 0}),
+            ("   ", {"max": 5}),
+            ("The cat sat.", {"max": 0}),
+            ("Mr. Smith went home.", {"min": 4, "max": 4}),
+            ("cake table beautiful", {"min": 5, "max": 20}),
+            ("42 43", {"min": 1}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_syllable_count",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "syllable_count", **bounds}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
