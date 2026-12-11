@@ -17,12 +17,14 @@ Design
       {"type": "not_starts_with", "prefix": "Sorry"}
       {"type": "ends_with", "suffix": "is 42"}
       {"type": "not_ends_with", "suffix": "etc."}
+      {"type": "one_of", "values": ["yes", "no", "maybe"]}
+      {"type": "not_one_of", "values": ["failed", "error"]}
       {"type": "length", "min_length": 10, "max_length": 100}
 
 * The ``exact`` scorer and the string scorers (``contains``,
   ``contains_all``, ``contains_any``, ``not_contains``,
   ``starts_with``, ``not_starts_with``, ``ends_with``,
-  ``not_ends_with``), and the
+  ``not_ends_with``, ``one_of``, ``not_one_of``), and the
   ``fuzzy``, ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``,
   ``regex``, and
   ``contains_regex`` scorers, also accept an optional
@@ -884,18 +886,23 @@ def score_not_ends_with(
     )
 
 
-def _as_value_list(spec: dict, kind: str) -> list:
-    """Coerce a scorer spec's ``values`` value to a non-empty list of strings.
+def _as_value_list(
+    spec: dict, kind: str, allow_empty: bool = False
+) -> list:
+    """Coerce a scorer spec's ``values`` value to a list of strings.
 
-    An empty list is a scorer error: a set of allowed values with
-    nothing in it can never pass, so the suite is wrong, not the
-    agent — the same fail-loudly rule as a non-string
-    ``contains_regex`` pattern.
+    For ``one_of`` an empty list is a scorer error: a set of
+    allowed values with nothing in it can never pass, so the
+    suite is wrong, not the agent — the same fail-loudly rule as
+    a non-string ``contains_regex`` pattern. ``not_one_of``
+    passes ``allow_empty``: a set of forbidden values with
+    nothing in it forbids nothing, so it passes vacuously, like
+    ``not_contains`` and ``json_path_not_one_of``.
     """
     values = spec.get("values")
     if not isinstance(values, list):
         raise ValueError(f"{kind} scorer requires a 'values' list")
-    if not values:
+    if not values and not allow_empty:
         raise ValueError(f"{kind} scorer requires a non-empty 'values' list")
     return [str(v) for v in values]
 
@@ -923,6 +930,47 @@ def score_one_of(
         f"expected one of {values!r}, got {out!r}",
         0.0,
     )
+
+
+def score_not_one_of(
+    output: str, values: list, ignore_case: bool = False
+) -> tuple:
+    """Pass when the output equals none of the forbidden values.
+
+    The not-one-of counterpart of ``score_one_of``: where that
+    scorer checks that the whole output equals any of a listed
+    set, ``not_one_of`` checks that it equals none of them — an
+    agent that must not answer with a forbidden label, a verdict
+    outside a banned vocabulary, a choice off a denylist. It
+    delegates to ``one_of`` and negates it: the output is
+    stripped before comparing, like ``one_of`` and ``exact``,
+    so surrounding whitespace does not hide a forbidden value,
+    and it is whole-output equality, not containment, so
+    ``"failed please"`` is not ``"failed"``. It is
+    all-or-nothing like ``one_of``: 1.0 when the output is none
+    of the listed values, 0.0 otherwise. An empty ``values``
+    list passes vacuously, like ``not_contains`` and
+    ``json_path_not_one_of``: there is nothing forbidden to
+    equal. A missing or non-list ``values``, or a non-boolean
+    ``ignore_case``, is a scorer error, like ``one_of``. With
+    ``ignore_case``, the comparison is case-insensitive, like
+    ``one_of``; the detail still names the values as written in
+    the spec. The pass verdict negates ``one_of`` and the score
+    complements it, and against the string at a JSON path it
+    agrees with ``json_path_not_one_of`` the same way — those
+    consistency checks are pinned in the tests.
+    """
+    if not values:
+        return True, f"output is none of {values!r}", 1.0
+    one_passed, _, _ = score_one_of(output, values, ignore_case)
+    if one_passed:
+        return (
+            False,
+            f"expected output to be none of {values!r}, "
+            f"got {output.strip()!r}",
+            0.0,
+        )
+    return True, f"output is none of {values!r}", 1.0
 
 
 def _as_length_bound(spec: dict, key: str, kind: str) -> Optional[int]:
@@ -3415,7 +3463,9 @@ def score_json_path_not_one_of(
     path, a missing or non-list ``values``, or a non-numeric,
     negative, NaN, or infinite ``tolerance`` is a scorer error. The
     score is all-or-nothing, like ``json_path_one_of``: 1.0 when the
-    value is none of the listed values, 0.0 otherwise.
+    value is none of the listed values, 0.0 otherwise. Against
+    the bare string it agrees with ``not_one_of`` the same way
+    — that consistency check is pinned in the tests.
     """
     tolerance = _validate_tolerance(tolerance, "json_path_not_one_of")
     try:
@@ -6015,6 +6065,8 @@ SCORER_TYPES = (
      "the output does not end with the suffix"),
     ("one_of", {"values": ["yes", "no", "maybe"]},
      "the output equals one of the listed values"),
+    ("not_one_of", {"values": ["failed", "error"]},
+     "the output equals none of the listed values"),
     ("length", {"min_length": 10, "max_length": 100},
      "the output's length falls in the range"),
     ("range", {"min": 0, "max": 100},
@@ -6059,7 +6111,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``, ``not_starts_with``,
-    ``ends_with``, ``not_ends_with``, ``one_of``) and the ``exact``, ``fuzzy``,
+    ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
     ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
@@ -7143,6 +7195,12 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         return score_one_of(
             output,
             _as_value_list(spec, kind),
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_one_of":
+        return score_not_one_of(
+            output,
+            _as_value_list(spec, kind, allow_empty=True),
             _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "length":

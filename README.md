@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Eighty scorers: exact match, substring, contains-all,
+- Eighty-one scorers: exact match, substring, contains-all,
   contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
   numeric range, JSON-path count, JSON-path length, JSON-path existence, JSON-path
@@ -25,7 +25,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   unique words, JSON-path sentence count, JSON-path average sentence
   length, JSON-path sentence length variance, JSON-path average
   word length, JSON-path word length variance, JSON-path readability, JSON-path syllable count, JSON-path type-token ratio, JSON-path hapax ratio, JSON-path stopword ratio, JSON-path
-  content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path contains-all, JSON-path contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of,
+  content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path contains-all, JSON-path contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
   length range,
   numeric range, numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
@@ -178,18 +178,19 @@ detail; the run continues with the remaining cases.
 | `ends_with` | `{"suffix": "is 42"}` | the output ends with the suffix (surrounding whitespace ignored; optional `"ignore_case": true`) |
 | `not_ends_with` | `{"suffix": "etc."}` | the output does not end with the suffix (surrounding whitespace ignored; score complements `ends_with`; an empty suffix fails; optional `"ignore_case": true`) |
 | `one_of` | `{"values": ["yes", "no", "maybe"]}` | the output equals one of the listed values (surrounding whitespace ignored; optional `"ignore_case": true`) |
+| `not_one_of` | `{"values": ["failed", "error"]}` | the output equals none of the listed values (surrounding whitespace ignored; empty list passes; optional `"ignore_case": true`) |
 | `length` | `{"min_length": 10, "max_length": 100}` | the output's length falls in the range (at least one bound required; optional `"unit": "words"` for word count instead of characters) |
 | `range` | `{"min": 0, "max": 100}` | the first number in the output falls in the range (at least one bound required; optional `"tolerance"` widens the accepted band) |
 | `numeric` | `{"expected": 3.333, "tolerance": 0.001}` | the first number in the output is within tolerance of expected |
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all eighty with an example spec and a one-line
+prints all eighty-one with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (80):
+# Scorers (81):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   avg_word_length                     {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance                {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
@@ -233,6 +234,7 @@ python -m agent_evals.cli --list-scorers
 #   not_levenshtein                     {"type": "not_levenshtein", "expected": "hello world", "threshold": 0.8}  the output is not close to the expected string by edit distance
 #   not_starts_with                     {"type": "not_starts_with", "prefix": "Sorry"}  the output does not start with the prefix
 #   not_ends_with                       {"type": "not_ends_with", "suffix": "etc."}  the output does not end with the suffix
+#   not_one_of                          {"type": "not_one_of", "values": ["failed", "error"]}  the output equals none of the listed values
 #   keyword_order                       {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
 #   regex_any                           {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
 #   regex_all                           {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
@@ -575,10 +577,11 @@ match. A missing `path`, a missing or non-list `values`, a malformed
 path, or a bad `tolerance` is a scorer error. The score is
 all-or-nothing like `json_path_one_of`: 1.0 when the value is none
 of the listed values, 0.0 otherwise. The same value passes exactly
-when `json_path_one_of` with the same values fails, and a
+when `json_path_one_of` with the same values fails, a
 one-element list is the same check as `json_path` given that value
-as expected, negated — both consistency checks are pinned in the
-tests.
+as expected, negated, and a string value scored the same way
+agrees with `not_one_of` on the bare string — all three
+consistency checks are pinned in the tests.
 
 The `json_path_starts_with` scorer is the starts-with counterpart
 of `json_path`: where that scorer checks that the value at a path
@@ -1719,6 +1722,27 @@ A missing `values`, a non-list `values`, or an empty list is a
 scorer error: a set of allowed values with nothing in it can never
 pass, so the suite is wrong, not the agent.
 
+The `not_one_of` scorer is the not-one-of counterpart of
+`one_of`: where that scorer checks that the whole output equals
+any of a listed set, `not_one_of` checks that it equals none of
+them — an agent that must not answer with a forbidden label, a
+verdict outside a banned vocabulary, a choice off a denylist. It
+delegates to `one_of` and negates it: the output is stripped
+before comparing, like `one_of` and `exact`, so surrounding
+whitespace does not hide a forbidden value, and it is
+whole-output equality, not containment, so "failed please" is
+not "failed". It is all-or-nothing like `one_of`: 1.0 when the
+output is none of the listed values, 0.0 otherwise. An empty
+`values` list passes vacuously, like `not_contains` and
+`json_path_not_one_of`: there is nothing forbidden to equal. It
+accepts an optional `"ignore_case": true`, case-folding both the
+values and the output like `one_of`. A missing or non-list
+`values`, or a non-boolean `ignore_case`, is a scorer error.
+The pass verdict negates `one_of` and the score complements it,
+and against the string at a JSON path it agrees with
+`json_path_not_one_of` the same way — both consistency checks
+are pinned in the tests.
+
 The `not_contains` scorer is the mirror of `contains_all`, for
 output that must not contain certain phrases — an answer that must
 not say "as an AI", a reply that must not apologise, a summary that
@@ -2321,8 +2345,8 @@ that passes a number where a pattern belongs fails loudly instead
 of matching the digits of that number. An invalid regex is a scorer
 error too. It is all-or-nothing: 1.0 on a match, 0.0 otherwise.
 
-The `exact` scorer and the ten string scorers — `contains`, `contains_all`,
-`contains_any`, `not_contains`, `count`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `one_of` — and the
+The `exact` scorer and the eleven string scorers — `contains`, `contains_all`,
+`contains_any`, `not_contains`, `count`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `one_of`, `not_one_of` — and the
 `fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `regex_any`, `regex_all`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, `json_path_keyword_order`, `json_path_contains_all`, `json_path_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
 `{"type": "exact", "expected": "Hello", "ignore_case": true}`.
@@ -4570,10 +4594,24 @@ make demo    # run both example suites through the CLI
   `json_path_not_ends_with` at the path, with the score
   complementing `ends_with` — the consistency checks
   pinned in tests.~~ (done in v1.14.0)
-- `not_one_of` scorer: the bare not-one-of counterpart of
+- ~~`not_one_of` scorer: the bare not-one-of counterpart of
   `one_of` — it checks that the whole output equals none of
   the listed values, with the same failure modes as
-  `one_of`, an empty `values` list passing vacuously, an
-  optional `"ignore_case"`, and negation and agreement
-  consistency checks against `one_of` and
-  `json_path_not_one_of` pinned in tests.
+  `one_of` (a missing or non-list `values`, or a non-boolean
+  `ignore_case`, rejected as a scorer error), an empty
+  `values` list passing vacuously, and an optional
+  `"ignore_case"` that folds values and output before
+  comparing. The verdict negates `one_of` and agrees with
+  `json_path_not_one_of` at the path, with the score
+  complementing `one_of` — the consistency checks pinned in
+  tests.~~ (done in v1.15.0)
+- `not_regex` scorer: the bare not-regex counterpart of
+  `regex` — it checks that none of the listed `patterns`
+  matches anywhere in the whole output, mirroring
+  `json_path_not_regex`, with an empty `patterns` list
+  passing vacuously, partial credit as the fraction of
+  patterns not matched, an optional `"ignore_case"`, a
+  missing or non-list `patterns` or an invalid pattern
+  rejected as a scorer error, and negation and agreement
+  consistency checks against `regex`/`regex_any` and
+  `json_path_not_regex` pinned in tests.

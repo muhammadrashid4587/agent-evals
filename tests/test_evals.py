@@ -18359,6 +18359,177 @@ class TestOneOfScorer(unittest.TestCase):
         self.assertEqual(score, 1.0)
 
 
+class TestNotOneOfScorer(unittest.TestCase):
+    def test_value_not_in_list_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_one_of", "values": ["failed", "error"]}),
+            "ok",
+        )
+        self.assertTrue(ok)
+        self.assertIn("none of", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_forbidden_value_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_one_of", "values": ["failed", "error"]}),
+            "failed",
+        )
+        self.assertFalse(ok)
+        self.assertIn("expected output to be none of", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_last_forbidden_value_fails(self):
+        ok, _, score = score_case(
+            _case({"type": "not_one_of", "values": ["failed", "error"]}),
+            "error",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_containing_forbidden_value_passes(self):
+        # not_one_of is whole-output equality, not containment:
+        # "failed please" is not "failed".
+        ok, _, score = score_case(
+            _case({"type": "not_one_of", "values": ["failed", "error"]}),
+            "failed please",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_surrounding_whitespace_does_not_hide_value(self):
+        ok, _, score = score_case(
+            _case({"type": "not_one_of", "values": ["failed", "error"]}),
+            "  failed\n",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_values_passes_vacuously(self):
+        # Nothing is forbidden, so nothing can be equal to it —
+        # unlike one_of, whose empty list is a scorer error.
+        ok, _, score = score_case(
+            _case({"type": "not_one_of", "values": []}),
+            "anything at all",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_ignore_case_matches_other_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_one_of",
+                    "values": ["Failed", "Error"],
+                    "ignore_case": True,
+                }
+            ),
+            "FAILED",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_case_sensitive_by_default(self):
+        ok, _, score = score_case(
+            _case({"type": "not_one_of", "values": ["Failed", "Error"]}),
+            "FAILED",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_values_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_one_of"}), "ok")
+
+    def test_non_list_values_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_one_of", "values": "failed"}), "ok"
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_one_of",
+                        "values": ["failed"],
+                        "ignore_case": "true",
+                    }
+                ),
+                "ok",
+            )
+
+    def test_non_string_values_are_stringified(self):
+        # Like one_of, listed values are coerced with str().
+        ok, _, score = score_case(
+            _case({"type": "not_one_of", "values": [42]}), "42"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_single_value_negates_exact(self):
+        ok, _, score = score_case(
+            _case({"type": "not_one_of", "values": ["42"]}), "43"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "exact", "expected": "42"}), "43"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_negates_one_of(self):
+        # The verdict negates one_of and the score complements it.
+        for value, values in (
+            ("ok", ["failed", "error"]),
+            ("failed", ["failed", "error"]),
+            ("error", ["failed", "error"]),
+            ("failed please", ["failed", "error"]),
+            ("  failed\n", ["failed", "error"]),
+            ("anything at all", ["yes", "no", "maybe"]),
+        ):
+            with self.subTest(value=value, values=values):
+                not_ok, _, not_score = score_case(
+                    _case({"type": "not_one_of", "values": values}),
+                    value,
+                )
+                one_ok, _, one_score = score_case(
+                    _case({"type": "one_of", "values": values}),
+                    value,
+                )
+                self.assertEqual(not_ok, not one_ok)
+                self.assertAlmostEqual(not_score, 1.0 - one_score)
+
+    def test_agrees_with_json_path_not_one_of(self):
+        # Against the string at a JSON path this agrees with
+        # json_path_not_one_of — verdict and score, empty list
+        # included.
+        for value, values in (
+            ("ok", ["failed", "error"]),
+            ("failed", ["failed", "error"]),
+            ("error", ["failed", "error"]),
+            ("anything at all", []),
+        ):
+            with self.subTest(value=value, values=values):
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_one_of", "values": values}),
+                    value,
+                )
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_one_of",
+                            "path": "$.status",
+                            "values": values,
+                        }
+                    ),
+                    '{"status": ' + json.dumps(value) + "}",
+                )
+                self.assertEqual(bare_ok, path_ok)
+                self.assertAlmostEqual(bare_score, path_score)
+
+
 class TestLengthScorer(unittest.TestCase):
     def test_inside_range_passes(self):
         ok, detail, score = score_case(
