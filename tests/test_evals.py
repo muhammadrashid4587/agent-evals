@@ -13768,6 +13768,586 @@ class TestJsonPathContentWordRatioScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+
+class TestJsonPathKeywordDensityScorer(unittest.TestCase):
+    def test_within_bounds_passes(self):
+        # 4 keyword hits in 8 words: density 0.5.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step", "verify"],
+                    "min": 0.4,
+                    "max": 0.6,
+                }
+            ),
+            '{"summary": "step one step two verify three step four"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("keyword density 0.500 (4 of 8 words)", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_boundary_passes(self):
+        # 1 hit in 10 words: density exactly 0.1.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "min": 0.1,
+                    "max": 0.1,
+                }
+            ),
+            '{"summary": "step one two three four five six seven '
+            'eight nine"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "min": 0.2,
+                }
+            ),
+            '{"summary": "step one step two"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_max_only_passes(self):
+        # 1 hit in 20 words: density 0.05, under a 0.1 ceiling.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "max": 0.1,
+                }
+            ),
+            '{"summary": "step one two three four five six seven '
+            "eight nine ten eleven twelve thirteen fourteen fifteen "
+            'sixteen seventeen eighteen nineteen"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_below_minimum_partial_credit(self):
+        # Density 0.05 of a 0.10 minimum: halfway to the floor.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "min": 0.1,
+                }
+            ),
+            '{"summary": "step one two three four five six seven '
+            "eight nine ten eleven twelve thirteen fourteen fifteen "
+            'sixteen seventeen eighteen nineteen"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("below minimum 0.1", detail)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_no_hits_scores_zero_below_minimum(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "min": 0.05,
+                }
+            ),
+            '{"summary": "one two three four"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_above_maximum_partial_credit(self):
+        # Density 0.30 of a 0.20 maximum: halfway to 2x the max.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "max": 0.2,
+                }
+            ),
+            '{"summary": "step step step one two three four five six '
+            'seven"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("above maximum 0.2", detail)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_twice_maximum_scores_zero(self):
+        # Density 0.40 of a 0.20 maximum: at 2x the max.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "max": 0.2,
+                }
+            ),
+            '{"summary": "step step step step one two three four '
+            'five six"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_zero_forbids_any_keyword(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "max": 0,
+                }
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "max": 0,
+                }
+            ),
+            '{"summary": "step one"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_no_words_scores_zero(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "min": 0.5,
+                }
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("no words in output", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_no_words_passes_when_min_zero(self):
+        # No words: a density of 0 is in range when the minimum is
+        # 0, and when there is no minimum at all.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "min": 0,
+                }
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "max": 0.9,
+                }
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_ignore_case_folds_before_counting(self):
+        # "Step" and "STEP" are 2 of 4 words with ignore_case.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "min": 0.5,
+                    "max": 0.5,
+                    "ignore_case": True,
+                }
+            ),
+            '{"summary": "Step one STEP two"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        # Without it, neither capitalised token matches.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "min": 0.5,
+                }
+            ),
+            '{"summary": "Step one STEP two"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_punctuation_and_substrings_do_not_count(self):
+        # "step," and "stepping" are not the keyword "step".
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "min": 0.1,
+                }
+            ),
+            '{"summary": "step, stepping along"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "items[0].title",
+                    "keywords": ["step", "verify"],
+                    "min": 0.4,
+                    "max": 0.6,
+                }
+            ),
+            '{"items": [{"title": "step one step two verify three '
+            'step four"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.summary",
+                    "keywords": ["step"],
+                    "min": 0.5,
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.missing",
+                    "keywords": ["step"],
+                    "min": 0.5,
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 has no words: only a string has a density.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_density",
+                    "path": "$.v",
+                    "keywords": ["step"],
+                    "min": 0.5,
+                }
+            ),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "keywords": ["step"],
+                        "min": 0.5,
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+
+    def test_missing_keywords_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "min": 0.1,
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+
+    def test_empty_keywords_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "keywords": [],
+                        "min": 0.1,
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+
+    def test_non_string_keyword_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "keywords": ["step", 7],
+                        "min": 0.1,
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+
+    def test_empty_string_keyword_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "keywords": [""],
+                        "min": 0.1,
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+
+    def test_multiword_keyword_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "keywords": ["step by step"],
+                        "min": 0.1,
+                    }
+                ),
+                '{"summary": "step by step"}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "keywords": ["step"],
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "keywords": ["step"],
+                        "min": 0.9,
+                        "max": 0.5,
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+
+    def test_non_number_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "keywords": ["step"],
+                        "min": "many",
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "keywords": ["step"],
+                        "min": True,
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+
+    def test_out_of_range_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "keywords": ["step"],
+                        "min": 1.5,
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "keywords": ["step"],
+                        "max": -0.1,
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+
+    def test_non_bool_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.summary",
+                        "keywords": ["step"],
+                        "min": 0.5,
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"summary": "step one"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_keyword_density",
+                        "path": "$.a..b",
+                        "keywords": ["step"],
+                        "min": 0.5,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_keyword_density_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # keyword_density on the bare string — pass, fail, score.
+        for value, spec in (
+            (
+                "step one step two verify three step four",
+                {"keywords": ["step", "verify"], "min": 0.4, "max": 0.6},
+            ),
+            (
+                "step one two three four five six seven eight nine",
+                {"keywords": ["step"], "min": 0.1, "max": 0.1},
+            ),
+            ("step one step two", {"keywords": ["step"], "min": 0.2}),
+            ("one two three four", {"keywords": ["step"], "min": 0.05}),
+            (
+                "step step step one two three four five six seven",
+                {"keywords": ["step"], "max": 0.2},
+            ),
+            (
+                "step step step step one two three four five six",
+                {"keywords": ["step"], "max": 0.2},
+            ),
+            ("   ", {"keywords": ["step"], "min": 0.5}),
+            ("   ", {"keywords": ["step"], "min": 0}),
+            ("   ", {"keywords": ["step"], "max": 0.9}),
+            ("step one", {"keywords": ["step"], "max": 0}),
+            (
+                "Step one STEP two",
+                {"keywords": ["step"], "min": 0.5, "max": 0.5},
+            ),
+            (
+                "Step one STEP two",
+                {
+                    "keywords": ["step"],
+                    "min": 0.5,
+                    "max": 0.5,
+                    "ignore_case": True,
+                },
+            ),
+            ("step, stepping along", {"keywords": ["step"], "min": 0.1}),
+        ):
+            with self.subTest(value=value, spec=spec):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_keyword_density",
+                            "path": "$.summary",
+                            **spec,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "keyword_density", **spec}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(
