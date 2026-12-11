@@ -164,6 +164,7 @@ detail; the run continues with the remaining cases.
 | `json_path_contains_all` | `{"path": "$.summary", "substrings": ["hello", "world"]}` | the string at the JSON path contains every listed substring (empty list passes; partial credit is the fraction found; optional `"ignore_case": true`) |
 | `json_path_contains_any` | `{"path": "$.summary", "substrings": ["hello", "hi"]}` | the string at the JSON path contains at least one listed substring (empty list fails; optional `"ignore_case": true`) |
 | `json_path_not_starts_with` | `{"path": "$.message", "prefix": "Sorry"}` | the string at the JSON path does not start with the prefix (score complements `json_path_starts_with`; an empty prefix fails; optional `"ignore_case": true`) |
+| `json_path_not_ends_with` | `{"path": "$.message", "suffix": "etc."}` | the string at the JSON path does not end with the suffix (score complements `json_path_ends_with`; an empty suffix fails; optional `"ignore_case": true`) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
 | `fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is similar enough to the expected string (SequenceMatcher ratio at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
@@ -177,12 +178,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all seventy-three with an example spec and a one-line
+prints all seventy-four with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (73):
+# Scorers (74):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   avg_word_length                     {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance                {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
@@ -219,6 +220,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_contains_all              {"type": "json_path_contains_all", "path": "$.summary", "substrings": ["hello", "world"]}  the string at the JSON path contains every listed substring
 #   json_path_contains_any              {"type": "json_path_contains_any", "path": "$.summary", "substrings": ["hello", "hi"]}  the string at the JSON path contains at least one listed substring
 #   json_path_not_starts_with           {"type": "json_path_not_starts_with", "path": "$.message", "prefix": "Sorry"}  the string at the JSON path does not start with the prefix
+#   json_path_not_ends_with             {"type": "json_path_not_ends_with", "path": "$.message", "suffix": "etc."}  the string at the JSON path does not end with the suffix
 #   keyword_order                       {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
 #   regex_any                           {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
 #   regex_all                           {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
@@ -1388,6 +1390,40 @@ error. For a valid string value the pass verdict negates
 against the bare string it negates `starts_with` the same way
 — both consistency checks are pinned in the tests.
 
+The `json_path_not_ends_with` scorer is the not-ends-with
+counterpart of `json_path_ends_with`: where that scorer checks
+that a string at a path closes with a fixed sign-off,
+`json_path_not_ends_with` checks that it does not — an agent
+that has to return a message that must not trail off with
+`etc.`, a status field that must not close with `: error`, a
+summary that must not end with a boilerplate term. There is no
+bare `not_ends_with` scorer, so it delegates to `ends_with` on
+the extracted string and negates it: the stripped value is
+compared against the stripped suffix, so trailing whitespace in
+the value does not hide a forbidden sign-off. It uses the same
+path language, so `$.message` and `items[0].name` both work, and
+the same failure modes as `json_path_ends_with`: an output
+that is not valid JSON fails with a score of 0.0, a missing key
+or index fails the same way, and a value at the path that is
+not a string — a number, a bool, null, an object — fails too,
+because only a string has text to match, so a number `42` is
+not cleared of ending with `"2"` even though its string form
+would. It accepts an optional `"ignore_case": true`,
+case-folding both the suffix and the value like `ends_with`.
+The score complements `json_path_ends_with` on the same
+value: `1` minus the fraction of the suffix the value matches
+from the end, so a value that shares no closing characters
+scores 1.0, one that nearly closes with the forbidden suffix
+still passes but earns little, and one that does close with it
+fails at 0.0. An empty (or whitespace-only) suffix fails,
+because every string ends with it, so no string can avoid
+it. A missing `path` or `suffix`, a non-string `suffix`, a
+malformed path, or a non-boolean `ignore_case` is a scorer
+error. For a valid string value the pass verdict negates
+`json_path_ends_with` and the score complements it, and
+against the bare string it negates `ends_with` the same way
+— both consistency checks are pinned in the tests.
+
 The JSON-subset scorer checks several fields at once where
 `json_path` checks one: `expected` is an object, and every field it
 names must be present in the output JSON with a matching value,
@@ -2093,7 +2129,7 @@ error too. It is all-or-nothing: 1.0 on a match, 0.0 otherwise.
 
 The `exact` scorer and the eight string scorers — `contains`, `contains_all`,
 `contains_any`, `not_contains`, `count`, `starts_with`, `ends_with`, `one_of` — and the
-`fuzzy`, `levenshtein`, `regex`, `regex_count`, `regex_any`, `regex_all`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, `json_path_keyword_order`, `json_path_contains_all`, `json_path_contains_any`, `json_path_not_starts_with`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
+`fuzzy`, `levenshtein`, `regex`, `regex_count`, `regex_any`, `regex_all`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, `json_path_keyword_order`, `json_path_contains_all`, `json_path_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
 `{"type": "exact", "expected": "Hello", "ignore_case": true}`.
 When set, the expected strings and the output are case-folded
@@ -4232,9 +4268,25 @@ make demo    # run both example suites through the CLI
   `json_path_starts_with` at the path, with the score
   complementing both — the consistency checks pinned in
   tests.~~ (done in v1.7.0)
-- `json_path_not_ends_with` scorer: the not-ends-with
+- ~~`json_path_not_ends_with` scorer: the not-ends-with
   counterpart of `json_path_ends_with` — it checks that a
   string at a JSON path does not end with a listed suffix,
   using the same path language, with the same failure modes
-  as `json_path_ends_with`, and the same negation and
+  as `json_path_ends_with`, an empty suffix failing because
+  every string ends with it, the score complementing
+  `json_path_ends_with` (`1` minus the fraction of the
+  suffix matched from the end), an optional `"ignore_case"`
+  that folds suffix and value before comparing, and a missing
+  `path` or `suffix`, a non-string `suffix`, a non-boolean
+  `ignore_case`, or a malformed path rejected as a scorer
+  error. There is no bare `not_ends_with` scorer, so the
+  verdict negates `ends_with` on the bare string and
+  `json_path_ends_with` at the path, with the score
+  complementing both — the consistency checks pinned in
+  tests.~~ (done in v1.8.0)
+- `json_path_not_fuzzy` scorer: the not-fuzzy counterpart of
+  `json_path_fuzzy` — it checks that a string at a JSON path
+  is not similar to an expected string (similarity below the
+  threshold), using the same path language, with the same
+  failure modes as `json_path_fuzzy`, and negation and
   complement-score consistency checks pinned in tests.

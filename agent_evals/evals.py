@@ -5009,6 +5009,87 @@ def score_json_path_not_starts_with(
     )
 
 
+def score_json_path_not_ends_with(
+    output: str,
+    path: str,
+    suffix: Any,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON does not
+    end with a suffix.
+
+    The not-ends-with counterpart of ``score_json_path_ends_with``:
+    where that scorer checks that a string at a path closes with a
+    fixed sign-off, ``json_path_not_ends_with`` checks that it does
+    not — an agent that has to return a message that must not trail
+    off with "etc.", a status field that must not close with
+    ": error", a summary that must not end with a boilerplate term.
+    There is no bare ``not_ends_with`` scorer, so it delegates to
+    ``ends_with`` on the extracted string and negates it: the
+    stripped value is compared against the stripped suffix, so
+    trailing whitespace in the value does not hide a forbidden
+    sign-off. The path is the same dotted language ``json_path``
+    uses (optional ``$`` prefix, ``[n]`` array indices), so
+    ``$.message`` and ``items[0].name`` both work. An output that is
+    not valid JSON fails with a score of 0.0, a missing key or index
+    fails the same way, and a value at the path that is not a
+    string — a number, a bool, null, an object — fails too, because
+    only a string has text to match, so a number ``42`` is not
+    cleared of ending with ``"2"`` even though its string form
+    would. A malformed path, or a missing or non-string ``suffix``,
+    is a scorer error, like ``json_path_ends_with``. With
+    ``ignore_case``, the comparison is case-insensitive, like
+    ``ends_with``. The score complements
+    ``json_path_ends_with`` on the same value: ``1`` minus the
+    fraction of the suffix the value matches from the end, so a
+    value that shares no closing characters scores 1.0, one that
+    nearly closes with the forbidden suffix still passes but earns
+    little, and one that does close with it fails at 0.0. An empty
+    (or whitespace-only) suffix fails: every string ends with it,
+    so no string can avoid it. For a valid string value the pass
+    verdict negates ``json_path_ends_with`` and the score
+    complements it, and against the bare string it negates
+    ``ends_with`` the same way — those consistency checks are
+    pinned in the tests.
+    """
+    if not isinstance(suffix, str):
+        raise ValueError(
+            "json_path_not_ends_with scorer requires a string "
+            "'suffix', "
+            f"got {type(suffix).__name__}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    ends_passed, _, ends_score = score_ends_with(
+        extracted, suffix, ignore_case
+    )
+    if ends_passed:
+        return (
+            False,
+            f"expected {path} not to end with {suffix.strip()!r}, "
+            f"got {extracted.strip()!r}",
+            0.0,
+        )
+    return (
+        True,
+        f"does not end with {suffix.strip()!r} at {path}",
+        1.0 - ends_score,
+    )
+
+
 def _count_leaves(value: Any) -> int:
     """Count the scalar leaves in an expected JSON value: one per
     scalar, the sum of the elements for a list, the sum of the values
@@ -5518,6 +5599,8 @@ SCORER_TYPES = (
      "the string at the JSON path contains at least one listed substring"),
     ("json_path_not_starts_with", {"path": "$.message", "prefix": "Sorry"},
      "the string at the JSON path does not start with the prefix"),
+    ("json_path_not_ends_with", {"path": "$.message", "suffix": "etc."},
+     "the string at the JSON path does not end with the suffix"),
     ("json_subset", {"expected": {"status": "ok", "total": 42}},
      "the output JSON contains every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
@@ -5572,13 +5655,13 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_syllable_count``, ``score_regex_all``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
-    ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, and ``score_judge``). ``judges`` is the registry of judge callables
+    ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``,
     ``ends_with``, ``one_of``) and the ``exact``, ``fuzzy``,
     ``levenshtein``, ``regex``,
-    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``unique_words``, and
+    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
@@ -6512,6 +6595,21 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             output,
             str(spec["path"]),
             spec["prefix"],
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_not_ends_with":
+        if "path" not in spec:
+            raise ValueError(
+                "json_path_not_ends_with scorer requires a 'path'"
+            )
+        if "suffix" not in spec:
+            raise ValueError(
+                "json_path_not_ends_with scorer requires a 'suffix'"
+            )
+        return score_json_path_not_ends_with(
+            output,
+            str(spec["path"]),
+            spec["suffix"],
             _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "json_subset":
