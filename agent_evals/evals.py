@@ -16,11 +16,13 @@ Design
       {"type": "starts_with", "prefix": "The answer is"}
       {"type": "not_starts_with", "prefix": "Sorry"}
       {"type": "ends_with", "suffix": "is 42"}
+      {"type": "not_ends_with", "suffix": "etc."}
       {"type": "length", "min_length": 10, "max_length": 100}
 
 * The ``exact`` scorer and the string scorers (``contains``,
   ``contains_all``, ``contains_any``, ``not_contains``,
-  ``starts_with``, ``not_starts_with``, ``ends_with``), and the
+  ``starts_with``, ``not_starts_with``, ``ends_with``,
+  ``not_ends_with``), and the
   ``fuzzy``, ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``,
   ``regex``, and
   ``contains_regex`` scorers, also accept an optional
@@ -831,6 +833,54 @@ def score_ends_with(
         f"expected output to end with {suf!r}, "
         f"matched {common} of {len(suf_cmp)} suffix characters; got {out!r}",
         score,
+    )
+
+
+def score_not_ends_with(
+    output: str, suffix: str, ignore_case: bool = False
+) -> tuple:
+    """Pass when the output does not end with the suffix string.
+
+    The not-ends-with counterpart of ``score_ends_with``:
+    where that scorer checks that the whole output closes with a
+    fixed sign-off, ``not_ends_with`` checks that it does not
+    — an agent that has to answer without trailing off with
+    "etc.", a status line that must not close with ": error", a
+    summary that must not end with a boilerplate term. It delegates
+    to ``ends_with`` and negates it: the stripped output is
+    compared against the stripped suffix, so trailing whitespace
+    in the output does not hide a forbidden sign-off. A missing
+    ``suffix`` or a non-boolean ``ignore_case`` is a scorer
+    error, like ``ends_with``. With ``ignore_case``, the
+    comparison is case-insensitive, like ``ends_with``; the
+    detail still shows the suffix as written in the spec. The
+    score complements ``ends_with`` on the same output:
+    ``1`` minus the fraction of the suffix the output matches
+    from the end, so an output that shares no closing
+    characters scores 1.0, one that nearly closes with the
+    forbidden suffix still passes but earns little, and one
+    that does close with it fails at 0.0. An empty (or
+    whitespace-only) suffix fails: every string ends with
+    it, so no string can avoid it. The pass verdict negates
+    ``ends_with`` and the score complements it, and against
+    the string at a JSON path it agrees with
+    ``json_path_not_ends_with`` the same way — those
+    consistency checks are pinned in the tests.
+    """
+    ends_passed, _, ends_score = score_ends_with(
+        output, suffix, ignore_case
+    )
+    if ends_passed:
+        return (
+            False,
+            f"expected output not to end with {suffix.strip()!r}, "
+            f"got {output.strip()!r}",
+            0.0,
+        )
+    return (
+        True,
+        f"does not end with {suffix.strip()!r}",
+        1.0 - ends_score,
     )
 
 
@@ -5078,8 +5128,9 @@ def score_json_path_not_ends_with(
     not — an agent that has to return a message that must not trail
     off with "etc.", a status field that must not close with
     ": error", a summary that must not end with a boilerplate term.
-    There is no bare ``not_ends_with`` scorer, so it delegates to
-    ``ends_with`` on the extracted string and negates it: the
+    It delegates to ``ends_with`` on the extracted string and
+    negates it (the bare ``not_ends_with`` scorer does the
+    same to the whole output): the
     stripped value is compared against the stripped suffix, so
     trailing whitespace in the value does not hide a forbidden
     sign-off. The path is the same dotted language ``json_path``
@@ -5102,9 +5153,9 @@ def score_json_path_not_ends_with(
     (or whitespace-only) suffix fails: every string ends with it,
     so no string can avoid it. For a valid string value the pass
     verdict negates ``json_path_ends_with`` and the score
-    complements it, and against the bare string it negates
-    ``ends_with`` the same way — those consistency checks are
-    pinned in the tests.
+    complements it, and against the bare string it agrees with
+    ``not_ends_with`` the same way — those consistency checks
+    are pinned in the tests.
     """
     if not isinstance(suffix, str):
         raise ValueError(
@@ -5960,6 +6011,8 @@ SCORER_TYPES = (
      "the output does not start with the prefix"),
     ("ends_with", {"suffix": "is 42"},
      "the output ends with the suffix"),
+    ("not_ends_with", {"suffix": "etc."},
+     "the output does not end with the suffix"),
     ("one_of", {"values": ["yes", "no", "maybe"]},
      "the output equals one of the listed values"),
     ("length", {"min_length": 10, "max_length": 100},
@@ -6002,11 +6055,11 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_syllable_count``, ``score_regex_all``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
-    ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_not_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
+    ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_not_starts_with``, ``score_ends_with``, ``score_not_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``, ``not_starts_with``,
-    ``ends_with``, ``one_of``) and the ``exact``, ``fuzzy``,
+    ``ends_with``, ``not_ends_with``, ``one_of``) and the ``exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
     ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
@@ -7072,6 +7125,16 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         if "suffix" not in spec:
             raise ValueError("ends_with scorer requires a 'suffix' value")
         return score_ends_with(
+            output,
+            str(spec["suffix"]),
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_ends_with":
+        if "suffix" not in spec:
+            raise ValueError(
+                "not_ends_with scorer requires a 'suffix' value"
+            )
+        return score_not_ends_with(
             output,
             str(spec["suffix"]),
             _as_bool_option(spec, "ignore_case", kind),

@@ -15936,9 +15936,9 @@ class TestJsonPathNotEndsWithScorer(unittest.TestCase):
                 self.assertAlmostEqual(not_score, 1.0 - ends_score)
 
     def test_negates_ends_with_on_the_bare_string(self):
-        # There is no bare not_ends_with scorer; against the bare
-        # string this negates ends_with — verdict and complement
-        # score.
+        # Against the bare string this negates ends_with —
+        # verdict and complement score (and so agrees with the
+        # bare not_ends_with scorer).
         for value, suffix in (
             ("The answer is 42", "is 42"),
             ("say world", "hello world"),
@@ -18083,6 +18083,184 @@ class TestEndsWithScorer(unittest.TestCase):
         )
         self.assertTrue(ok)
         self.assertEqual(score, 1.0)
+
+
+
+class TestNotEndsWithScorer(unittest.TestCase):
+    def test_different_end_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_ends_with", "suffix": "etc."}),
+            "The answer is 42",
+        )
+        self.assertTrue(ok)
+        self.assertIn("does not end with", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_forbidden_suffix_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_ends_with", "suffix": "etc."}),
+            "and so on, etc.",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not to end with", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_full_equality_fails(self):
+        ok, _, score = score_case(
+            _case({"type": "not_ends_with", "suffix": "hello"}), "hello"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_near_miss_passes_with_complement_credit(self):
+        # The score complements ends_with: it matches 6 of 11
+        # suffix characters, so this earns 5/11.
+        ok, _, score = score_case(
+            _case({"type": "not_ends_with", "suffix": "hello world"}),
+            "goodbye world",
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 5 / 11)
+
+    def test_no_common_suffix_scores_one(self):
+        ok, _, score = score_case(
+            _case({"type": "not_ends_with", "suffix": "hello"}),
+            "goodbye",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_suffix_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_ends_with"}), "hello")
+
+    def test_surrounding_whitespace_does_not_hide_suffix(self):
+        ok, _, score = score_case(
+            _case({"type": "not_ends_with", "suffix": "world"}),
+            "  hello world\n",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_suffix_fails(self):
+        # Every string ends with "", so no string can avoid it.
+        ok, _, score = score_case(
+            _case({"type": "not_ends_with", "suffix": ""}),
+            "anything at all",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_whitespace_only_suffix_fails(self):
+        ok, _, score = score_case(
+            _case({"type": "not_ends_with", "suffix": "   "}),
+            "anything at all",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_ends_with",
+                    "suffix": "etc.",
+                    "ignore_case": True,
+                }
+            ),
+            "and so on, ETC.",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case_partial_credit(self):
+        # Case-folded, "no, SORRY" matches 7 of the 10 suffix
+        # characters (", sorry"), so the complement is 0.3.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_ends_with",
+                    "suffix": "yes, sorry",
+                    "ignore_case": True,
+                }
+            ),
+            "no, SORRY",
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 0.3)
+
+    def test_case_matters_without_ignore_case(self):
+        ok, _, score = score_case(
+            _case({"type": "not_ends_with", "suffix": "etc"}),
+            "and so on, ETC",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_ends_with",
+                        "suffix": "hello",
+                        "ignore_case": "yes",
+                    }
+                ),
+                "hello",
+            )
+
+    def test_negates_ends_with(self):
+        # The verdict negates ends_with and the score
+        # complements it.
+        for value, suffix in (
+            ("The answer is 42", "is 42"),
+            ("goodbye world", "hello world"),
+            ("goodbye", "hello"),
+            ("anything at all", ""),
+            ("and so on, ETC.", "etc."),
+            ("hello", "hello"),
+        ):
+            with self.subTest(value=value, suffix=suffix):
+                not_ok, _, not_score = score_case(
+                    _case({"type": "not_ends_with", "suffix": suffix}),
+                    value,
+                )
+                ends_ok, _, ends_score = score_case(
+                    _case({"type": "ends_with", "suffix": suffix}),
+                    value,
+                )
+                self.assertEqual(not_ok, not ends_ok)
+                self.assertAlmostEqual(not_score, 1.0 - ends_score)
+
+    def test_agrees_with_json_path_not_ends_with(self):
+        # Against the string at a JSON path this agrees with
+        # json_path_not_ends_with — verdict and complement
+        # score.
+        for value, suffix in (
+            ("The answer is 42", "etc."),
+            ("and so on, etc.", "etc."),
+            ("goodbye world", "hello world"),
+            ("anything at all", ""),
+            ("hello", "hello"),
+        ):
+            with self.subTest(value=value, suffix=suffix):
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_ends_with", "suffix": suffix}),
+                    value,
+                )
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_ends_with",
+                            "path": "$.message",
+                            "suffix": suffix,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                self.assertEqual(bare_ok, path_ok)
+                self.assertAlmostEqual(bare_score, path_score)
 
 
 class TestOneOfScorer(unittest.TestCase):
