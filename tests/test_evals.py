@@ -16322,9 +16322,9 @@ class TestJsonPathNotFuzzyScorer(unittest.TestCase):
                 self.assertAlmostEqual(not_score, 1.0 - fuzzy_score)
 
     def test_negates_fuzzy_on_the_bare_string(self):
-        # There is no bare not_fuzzy scorer; against the bare
-        # string this negates fuzzy — verdict and complement
-        # score.
+        # Against the bare string this negates fuzzy (and so
+        # agrees with the bare not_fuzzy scorer) — verdict and
+        # complement score.
         for value, expected in (
             ("hello world", "hello world"),
             ("hello worlds", "hello world"),
@@ -17166,6 +17166,241 @@ class TestFuzzyScorer(unittest.TestCase):
                 ),
                 "hello",
             )
+
+
+class TestNotFuzzyScorer(unittest.TestCase):
+    def test_dissimilar_output_passes_with_complement_credit(self):
+        # The score complements fuzzy: the similarity ratio is
+        # 7/12, so this earns 5/12.
+        ok, detail, score = score_case(
+            _case({"type": "not_fuzzy", "expected": "hello world"}),
+            "goodbye world",
+        )
+        self.assertTrue(ok)
+        self.assertIn("similarity 0.58 < threshold 0.80", detail)
+        self.assertAlmostEqual(score, 5 / 12)
+
+    def test_similar_output_fails_with_complement_credit(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_fuzzy", "expected": "hello world"}),
+            "hello worlds",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not to be similar to", detail)
+        self.assertIn("similarity 0.96", detail)
+        self.assertAlmostEqual(score, 1 / 23)
+
+    def test_exact_match_fails_at_zero(self):
+        ok, _, score = score_case(
+            _case({"type": "not_fuzzy", "expected": "hello world"}),
+            "hello world",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_wholly_dissimilar_output_scores_one(self):
+        ok, _, score = score_case(
+            _case({"type": "not_fuzzy", "expected": "hello"}),
+            "xyz",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_threshold_is_respected(self):
+        # A stricter threshold makes the same near-match pass;
+        # a looser one makes it fail. The complement score is
+        # the same either way.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_fuzzy",
+                    "expected": "hello world",
+                    "threshold": 0.99,
+                }
+            ),
+            "hello worlds",
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 1 / 23)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_fuzzy",
+                    "expected": "hello world",
+                    "threshold": 0.95,
+                }
+            ),
+            "hello worlds",
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 1 / 23)
+
+    def test_threshold_zero_fails_everything(self):
+        # Every ratio reaches 0, so no output is dissimilar
+        # enough — the complement score still applies.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_fuzzy",
+                    "expected": "hello",
+                    "threshold": 0,
+                }
+            ),
+            "anything",
+        )
+        self.assertFalse(ok)
+        self.assertGreater(score, 0.0)
+        self.assertLess(score, 1.0)
+
+    def test_threshold_above_one_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_fuzzy",
+                        "expected": "hello",
+                        "threshold": 1.5,
+                    }
+                ),
+                "hello",
+            )
+
+    def test_negative_threshold_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_fuzzy",
+                        "expected": "hello",
+                        "threshold": -0.1,
+                    }
+                ),
+                "hello",
+            )
+
+    def test_non_numeric_threshold_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_fuzzy",
+                        "expected": "hello",
+                        "threshold": "high",
+                    }
+                ),
+                "hello",
+            )
+
+    def test_missing_expected_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_fuzzy"}), "hello")
+
+    def test_surrounding_whitespace_does_not_hide_similarity(self):
+        ok, _, score = score_case(
+            _case({"type": "not_fuzzy", "expected": "hello"}),
+            "  hello\n",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_expected_fails_only_empty_output(self):
+        # Like fuzzy negated: an empty expected is similar only
+        # to an empty output, so only that fails.
+        ok, _, score = score_case(
+            _case({"type": "not_fuzzy", "expected": ""}), ""
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_fuzzy", "expected": ""}), "hello"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_fuzzy",
+                    "expected": "hello world",
+                    "ignore_case": True,
+                }
+            ),
+            "HELLO WORLD",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_case_matters_without_ignore_case(self):
+        ok, _, score = score_case(
+            _case({"type": "not_fuzzy", "expected": "hello world"}),
+            "HELLO WORLD",
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 10 / 11)
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_fuzzy",
+                        "expected": "hello",
+                        "ignore_case": "yes",
+                    }
+                ),
+                "hello",
+            )
+
+    def test_negates_fuzzy(self):
+        # The verdict negates fuzzy and the score complements it.
+        for value, expected in (
+            ("hello world", "hello world"),
+            ("hello worlds", "hello world"),
+            ("goodbye world", "hello world"),
+            ("say hello world", "hello world"),
+            ("", ""),
+            ("hello", ""),
+        ):
+            with self.subTest(value=value, expected=expected):
+                not_ok, _, not_score = score_case(
+                    _case({"type": "not_fuzzy", "expected": expected}),
+                    value,
+                )
+                fuzzy_ok, _, fuzzy_score = score_case(
+                    _case({"type": "fuzzy", "expected": expected}),
+                    value,
+                )
+                self.assertEqual(not_ok, not fuzzy_ok)
+                self.assertAlmostEqual(not_score, 1.0 - fuzzy_score)
+
+    def test_agrees_with_json_path_not_fuzzy(self):
+        # Against the string at a JSON path this agrees with
+        # json_path_not_fuzzy — verdict and complement score.
+        for value, expected in (
+            ("hello world", "hello world"),
+            ("hello worlds", "hello world"),
+            ("goodbye world", "hello world"),
+            ("", ""),
+            ("hello", ""),
+        ):
+            with self.subTest(value=value, expected=expected):
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_fuzzy", "expected": expected}),
+                    value,
+                )
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_fuzzy",
+                            "path": "$.message",
+                            "expected": expected,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                self.assertEqual(bare_ok, path_ok)
+                self.assertAlmostEqual(bare_score, path_score)
 
 
 class TestLevenshteinScorer(unittest.TestCase):

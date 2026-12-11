@@ -19,7 +19,7 @@ Design
 
 * The ``exact`` scorer and the string scorers (``contains``,
   ``contains_all``, ``contains_any``, ``not_contains``,
-  ``starts_with``, ``ends_with``), and the ``fuzzy``,
+  ``starts_with``, ``ends_with``), and the ``fuzzy``, ``not_fuzzy``,
   ``levenshtein``, ``regex``, and ``contains_regex`` scorers, also accept an optional
   ``"ignore_case": true``: the expected strings and the output are
   case-folded before comparing (``regex`` and ``contains_regex``
@@ -34,6 +34,7 @@ Design
       {"type": "json_subset", "expected": {"status": "ok", "total": 42}}
       {"type": "json_equals", "expected": {"status": "ok", "total": 42}}
       {"type": "fuzzy", "expected": "hello world", "threshold": 0.8}
+      {"type": "not_fuzzy", "expected": "hello world", "threshold": 0.8}
       {"type": "levenshtein", "expected": "hello world", "threshold": 0.8}
       {"type": "numeric", "expected": 3.14159, "tolerance": 0.001}
       {"type": "judge", "judge": "stub", "rubric": {"criteria": [...]}}
@@ -5106,9 +5107,10 @@ def score_json_path_not_fuzzy(
     not — an agent that has to return a fresh message that must not
     read like a canned "hello world", a summary that must not echo
     the reference answer, a title that must differ from a forbidden
-    one by more than a word. There is no bare ``not_fuzzy`` scorer,
-    so it delegates to ``fuzzy`` on the extracted string and
-    negates it: similarity is :class:`difflib.SequenceMatcher`'s
+    one by more than a word. It delegates to ``fuzzy`` on the
+    extracted string and negates it (the bare ``not_fuzzy``
+    scorer does the same to the whole output): similarity is
+    :class:`difflib.SequenceMatcher`'s
     ratio on the stripped strings, like ``fuzzy`` — deterministic,
     standard library only, no model — and the case passes when the
     ratio falls below ``threshold`` (default 0.8), which must be in
@@ -5517,6 +5519,60 @@ def score_fuzzy(
     return ok, detail, ratio
 
 
+def score_not_fuzzy(
+    output: str, expected: str, threshold: float = 0.8, ignore_case: bool = False
+) -> tuple:
+    """Pass when the output is not similar enough to the expected
+    string.
+
+    The not-fuzzy counterpart of ``score_fuzzy``: where that scorer
+    checks that the whole output is similar enough to an expected
+    string, ``not_fuzzy`` checks that it is not — an agent that has
+    to write a fresh greeting that must not read like a canned
+    "hello world", a summary that must not echo the reference
+    answer, a title that must differ from a forbidden one by more
+    than a word. It delegates to ``fuzzy`` and negates it:
+    similarity is :class:`difflib.SequenceMatcher`'s ratio on the
+    stripped strings, like ``fuzzy`` — deterministic, standard
+    library only, no model — and the case passes when the ratio
+    falls below ``threshold`` (default 0.8), which must be in
+    [0, 1]. A missing ``expected``, a non-numeric ``threshold``, a
+    ``threshold`` outside [0, 1], or a non-boolean ``ignore_case``
+    is a scorer error, like ``fuzzy``. With ``ignore_case``, both
+    strings are case-folded before the ratio is computed, like
+    ``fuzzy``. The score complements ``fuzzy`` on the same output:
+    ``1`` minus the similarity ratio, so a wholly dissimilar
+    output scores 1.0, one that nearly reaches the threshold
+    still passes but earns little, and an exact match fails at
+    0.0. A ``threshold`` of 0 fails every output, because every
+    ratio reaches it, and an empty ``expected`` fails only an
+    empty output, the one string similar to it. The pass verdict
+    negates ``fuzzy`` and the score complements it, and against
+    the string at a JSON path it agrees with
+    ``json_path_not_fuzzy`` the same way — those consistency
+    checks are pinned in the tests.
+    """
+    threshold = float(threshold)
+    if not 0.0 <= threshold <= 1.0:
+        raise ValueError("not_fuzzy scorer requires a 'threshold' in [0, 1]")
+    fuzzy_passed, _, ratio = score_fuzzy(
+        output, expected, threshold, ignore_case
+    )
+    if fuzzy_passed:
+        return (
+            False,
+            f"expected output not to be similar to "
+            f"{expected.strip()!r}: similarity {ratio:.2f} >= "
+            f"threshold {threshold:.2f}",
+            1.0 - ratio,
+        )
+    return (
+        True,
+        f"similarity {ratio:.2f} < threshold {threshold:.2f}",
+        1.0 - ratio,
+    )
+
+
 def _levenshtein_distance(a: str, b: str) -> int:
     """The edit distance between ``a`` and ``b``: the minimum number
     of single-character insertions, deletions, and substitutions
@@ -5783,6 +5839,8 @@ SCORER_TYPES = (
      "the output JSON is deeply equal to the expected value"),
     ("fuzzy", {"expected": "hello world", "threshold": 0.8},
      "the output is similar enough to the expected string"),
+    ("not_fuzzy", {"expected": "hello world", "threshold": 0.8},
+     "the output is not similar to the expected string"),
     ("levenshtein", {"expected": "hello world", "threshold": 0.8},
      "the output is close enough to the expected string by edit distance"),
     ("starts_with", {"prefix": "The answer is"},
@@ -5831,12 +5889,12 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_syllable_count``, ``score_regex_all``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
-    ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
+    ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``,
     ``ends_with``, ``one_of``) and the ``exact``, ``fuzzy``,
-    ``levenshtein``, ``regex``,
+    ``not_fuzzy``, ``levenshtein``, ``regex``,
     ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
@@ -6845,6 +6903,15 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         if "expected" not in spec:
             raise ValueError("fuzzy scorer requires an 'expected' value")
         return score_fuzzy(
+            output,
+            str(spec["expected"]),
+            float(spec.get("threshold", 0.8)),
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_fuzzy":
+        if "expected" not in spec:
+            raise ValueError("not_fuzzy scorer requires an 'expected' value")
+        return score_not_fuzzy(
             output,
             str(spec["expected"]),
             float(spec.get("threshold", 0.8)),
