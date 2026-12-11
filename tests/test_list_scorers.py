@@ -77,6 +77,7 @@ EXPECTED_TYPES = [
     "json_path_content_word_ratio",
     "json_path_keyword_density",
     "json_path_keyword_order",
+    "json_path_contains_all",
     "json_subset",
     "json_equals",
     "fuzzy",
@@ -143,7 +144,7 @@ class TestListScorersCli(unittest.TestCase):
     def test_lists_scorers_with_no_suite_and_no_agent(self):
         code, out = self._run(["--list-scorers"])
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (70):", out)
+        self.assertIn("Scorers (71):", out)
         for kind in EXPECTED_TYPES:
             self.assertIn(kind, out)
         self.assertIn('"type": "exact"', out)
@@ -296,6 +297,12 @@ class TestListScorersCli(unittest.TestCase):
             "in the given order",
             out,
         )
+        self.assertIn('"type": "json_path_contains_all"', out)
+        self.assertIn(
+            "the string at the JSON path contains every listed "
+            "substring",
+            out,
+        )
 
     def test_list_scorers_never_imports_an_agent(self):
         # A bogus agent spec must not matter: listing never loads it.
@@ -303,7 +310,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--agent", "does.not.exist:agent"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (70):", out)
+        self.assertIn("Scorers (71):", out)
 
     def test_list_scorers_never_reads_a_suite(self):
         # A nonexistent suite path must not matter either: listing
@@ -312,7 +319,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--suite", "does/not/exist.json"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (70):", out)
+        self.assertIn("Scorers (71):", out)
 
     def test_suite_still_required_without_list_scorers(self):
         with self.assertRaises(SystemExit) as caught:

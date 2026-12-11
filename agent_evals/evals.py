@@ -4798,6 +4798,71 @@ def score_json_path_keyword_order(
     return passed, f"{detail} at {path}", score
 
 
+def score_json_path_contains_all(
+    output: str,
+    path: str,
+    substrings: list,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON contains
+    every listed substring.
+
+    The contains-all counterpart of ``score_json_path``: where that
+    scorer checks that the value at a path equals an expected value,
+    ``json_path_contains_all`` checks that a string at a path names
+    every required term — an agent that has to return a summary
+    mentioning both ``"hello"`` and ``"world"``, a message that must
+    name a term and a date, a plan field that must cover each topic.
+    It delegates to ``contains_all`` on the extracted string, so the
+    substrings match anywhere in the value and an empty list passes
+    vacuously: there is nothing required to be present. The path is
+    the same dotted language ``json_path`` uses (optional ``$``
+    prefix, ``[n]`` array indices), so ``$.summary`` and
+    ``items[0].title`` both work. An output that is not valid JSON
+    fails with a score of 0.0, a missing key or index fails the same
+    way, and a value at the path that is not a string — a number, a
+    bool, null, an object — fails too, because only a string can
+    contain substrings, so a number ``42`` does not contain ``"42"``
+    even though its string form would. A malformed path, or a
+    missing or non-list ``substrings``, or a non-string element of
+    it, is a scorer error, like ``json_path_not_contains``. It gives
+    partial credit like ``contains_all``: the score is the fraction
+    of listed substrings found, so a value that names two of three
+    required terms still earns most of its weight. With
+    ``ignore_case``, substrings and value are case-folded before
+    comparing; the detail still names the substrings as written in
+    the spec. The same string scored the same way agrees with
+    ``contains_all`` on the bare string — that consistency check is
+    pinned in the tests.
+    """
+    for substring in substrings:
+        if not isinstance(substring, str):
+            raise ValueError(
+                "json_path_contains_all scorer requires string "
+                "'substrings', "
+                f"got {type(substring).__name__}"
+            )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    passed, detail, score = score_contains_all(
+        extracted, substrings, ignore_case
+    )
+    return passed, f"{detail} at {path}", score
+
+
 def _count_leaves(value: Any) -> int:
     """Count the scalar leaves in an expected JSON value: one per
     scalar, the sum of the elements for a list, the sum of the values
@@ -5301,6 +5366,8 @@ SCORER_TYPES = (
      "the keyword density of the string at the JSON path falls in a bounded range"),
     ("json_path_keyword_order", {"path": "$.summary", "keywords": ["step", "verify", "done"]},
      "the string at the JSON path contains the keywords in the given order"),
+    ("json_path_contains_all", {"path": "$.summary", "substrings": ["hello", "world"]},
+     "the string at the JSON path contains every listed substring"),
     ("json_subset", {"expected": {"status": "ok", "total": 42}},
      "the output JSON contains every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
@@ -5355,13 +5422,13 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_syllable_count``, ``score_regex_all``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
-    ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, and ``score_judge``). ``judges`` is the registry of judge callables
+    ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``,
     ``ends_with``, ``one_of``) and the ``exact``, ``fuzzy``,
     ``levenshtein``, ``regex``,
-    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``unique_words``, and
+    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
@@ -6252,6 +6319,20 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             output,
             str(spec["path"]),
             _as_substring_list(spec, kind, key="keywords"),
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_contains_all":
+        if "path" not in spec:
+            raise ValueError("json_path_contains_all scorer requires a 'path'")
+        substrings = spec.get("substrings")
+        if not isinstance(substrings, list):
+            raise ValueError(
+                "json_path_contains_all scorer requires a 'substrings' list"
+            )
+        return score_json_path_contains_all(
+            output,
+            str(spec["path"]),
+            substrings,
             _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "json_subset":
