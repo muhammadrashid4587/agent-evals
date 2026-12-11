@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Sixty-four scorers: exact match, substring, contains-all,
+- Sixty-five scorers: exact match, substring, contains-all,
   contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
   numeric range, JSON-path count, JSON-path existence, JSON-path
@@ -24,7 +24,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   starts-with, JSON-path ends-with, JSON-path fuzzy similarity, JSON-path levenshtein similarity, JSON-path word count, JSON-path
   unique words, JSON-path sentence count, JSON-path average sentence
   length, JSON-path sentence length variance, JSON-path average
-  word length, JSON-path word length variance, JSON-path readability, JSON-path syllable count, JSON subset, JSON equality, fuzzy similarity, levenshtein similarity, starts with, ends with, one of,
+  word length, JSON-path word length variance, JSON-path readability, JSON-path syllable count, JSON-path type-token ratio, JSON subset, JSON equality, fuzzy similarity, levenshtein similarity, starts with, ends with, one of,
   length range,
   numeric range, numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
@@ -154,6 +154,7 @@ detail; the run continues with the remaining cases.
 | `json_path_word_length_variance` | `{"path": "$.summary", "min": 1, "max": 9}` | the word-length variance of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_readability` | `{"path": "$.summary", "min": 60, "max": 90}` | the Flesch reading ease of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_syllable_count` | `{"path": "$.summary", "min": 5, "max": 20}` | the string at the JSON path has a bounded number of syllables (at least one of `min`/`max` required) |
+| `json_path_type_token_ratio` | `{"path": "$.summary", "min": 0.5, "max": 0.9}` | the type-token ratio of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
 | `fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is similar enough to the expected string (SequenceMatcher ratio at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
@@ -167,12 +168,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all sixty-four with an example spec and a one-line
+prints all sixty-five with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (64):
+# Scorers (65):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   avg_word_length                     {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance                {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
@@ -200,6 +201,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_word_length_variance      {"type": "json_path_word_length_variance", "path": "$.summary", "min": 1, "max": 9}  the word-length variance of the string at the JSON path falls in a bounded range
 #   json_path_readability               {"type": "json_path_readability", "path": "$.summary", "min": 60, "max": 90}  the Flesch reading ease of the string at the JSON path falls in a bounded range
 #   json_path_syllable_count            {"type": "json_path_syllable_count", "path": "$.summary", "min": 5, "max": 20}  the string at the JSON path has a bounded number of syllables
+#   json_path_type_token_ratio          {"type": "json_path_type_token_ratio", "path": "$.summary", "min": 0.5, "max": 0.9}  the type-token ratio of the string at the JSON path falls in a bounded range
 #   keyword_order                       {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
 #   regex_any                           {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
 #   regex_all                           {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
@@ -1027,6 +1029,47 @@ non-integer or negative bound, `min` above `max`, neither bound
 given, or a malformed path is a scorer error. The same string
 scored the same way agrees with `syllable_count` on the bare
 string — that consistency check is pinned in the tests.
+
+The `json_path_type_token_ratio` scorer is the type-token-ratio
+counterpart of `json_path`: where that scorer checks that the
+value at a path equals an expected value,
+`json_path_type_token_ratio` checks that a string at a path stays
+lexically varied — an agent that has to return a summary that
+does not loop on one phrase, a reply that must keep its
+vocabulary fresh, an answer that must not repeat the same few
+words. The ratio is the distinct-word count divided by the total
+word count, like `type_token_ratio`, so 1.0 means every word is
+different and a low ratio means the value repeats itself, and
+words are the whitespace-separated tokens of the stripped value
+with distinctness by exact token, so `"hello,"` and `"hello"`
+are different words. It passes when the ratio falls in
+`[min, max]`; at least one bound is required, and a missing
+bound is unbounded on that side, so `{"min": 0.5}` only sets a
+floor and `{"max": 0.9}` only sets a ceiling, and bounds must
+lie in [0, 1] because a ratio is a fraction of the value's
+words. It uses the same path language, so `$.summary` and
+`items[0].title` both work, and the same failure modes: an
+output that is not valid JSON fails with a score of 0.0, a
+missing key or index fails the same way, and a value at the path
+that is not a string — a number, a bool, null, an object —
+fails too, because only a string has words to measure, so a
+number `42` has no type-token ratio even though its string form
+would be one word. It gives partial credit like
+`type_token_ratio`: below the minimum the score is
+`ratio / min`, above the maximum it falls linearly to 0 at twice
+the maximum, so a value just outside the range still earns most
+of its weight and one wildly outside earns nothing; a maximum of
+0 gives no partial credit above it, so any word scores 0.0. A
+value with no words has no ratio to measure: it scores 0.0
+unless the minimum is 0 (or there is no minimum), in which case
+a ratio of 0 is in range and it passes. With `"ignore_case"`,
+words are case-folded before deduping, so `"The"` and `"the"`
+count as one word; the detail still names the ratio, not the
+folded words. A non-number bound, a bound outside [0, 1], `min`
+above `max`, neither bound given, or a malformed path is a
+scorer error. The same string scored the same way agrees with
+`type_token_ratio` on the bare string — that consistency check
+is pinned in the tests.
 
 The JSON-subset scorer checks several fields at once where
 `json_path` checks one: `expected` is an object, and every field it
@@ -3723,3 +3766,19 @@ make demo    # run both example suites through the CLI
   rejected as a scorer error. The same string agrees with
   `syllable_count` on the bare string — the consistency check
   pinned in tests.~~ (done in v0.98.0)
+- ~~`json_path_type_token_ratio` scorer: the type-token-ratio
+  counterpart of `json_path` — it checks that a string at a JSON
+  path has a type-token ratio in a bounded range, e.g. a summary
+  that must stay lexically varied, using the same path language,
+  with invalid JSON or a missing key failing with 0.0, a
+  non-string value at the path failing too (a number `42` has no
+  type-token ratio), bounds in [0, 1], partial credit like
+  `type_token_ratio` (below the minimum the score is
+  `ratio / min`, above the maximum it falls linearly to 0 at
+  twice the maximum), a maximum of 0 forbidding any word, a value
+  with no words scoring 0.0, an optional `"ignore_case"` that
+  folds words before deduping, and a non-number bound, a bound
+  outside [0, 1], `min` above `max`, neither bound given, or a
+  malformed path rejected as a scorer error. The same string
+  agrees with `type_token_ratio` on the bare string — the
+  consistency check pinned in tests.~~ (done in v0.99.0)
