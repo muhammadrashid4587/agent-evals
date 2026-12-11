@@ -16712,8 +16712,8 @@ class TestJsonPathNotLevenshteinScorer(unittest.TestCase):
                 self.assertAlmostEqual(not_score, 1.0 - lev_score)
 
     def test_negates_levenshtein_on_the_bare_string(self):
-        # There is no bare not_levenshtein scorer; against the
-        # bare string this negates levenshtein — verdict and
+        # Against the bare string this negates levenshtein —
+        # verdict and
         # complement score.
         for value, expected in (
             ("hello world", "hello world"),
@@ -17554,6 +17554,256 @@ class TestLevenshteinScorer(unittest.TestCase):
                 ),
                 "hello",
             )
+
+
+class TestNotLevenshteinScorer(unittest.TestCase):
+    def test_distant_output_passes_with_complement_credit(self):
+        # The score complements levenshtein: distance 7 over a
+        # max length of 13 is similarity 6/13, so this earns 7/13.
+        ok, detail, score = score_case(
+            _case({"type": "not_levenshtein", "expected": "hello world"}),
+            "goodbye world",
+        )
+        self.assertTrue(ok)
+        self.assertIn("levenshtein distance 7", detail)
+        self.assertIn("similarity 0.46 < threshold 0.80", detail)
+        self.assertAlmostEqual(score, 7 / 13)
+
+    def test_close_output_fails_with_complement_credit(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_levenshtein", "expected": "hello world"}),
+            "hello wrld",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not to be close to", detail)
+        self.assertIn("levenshtein distance 1", detail)
+        self.assertAlmostEqual(score, 1 / 11)
+
+    def test_exact_match_fails_at_zero(self):
+        ok, _, score = score_case(
+            _case({"type": "not_levenshtein", "expected": "hello world"}),
+            "hello world",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_wholly_dissimilar_output_scores_one(self):
+        ok, _, score = score_case(
+            _case({"type": "not_levenshtein", "expected": "hello"}),
+            "xyz",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_classic_kitten_sitting_distance(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_levenshtein", "expected": "kitten"}),
+            "sitting",
+        )
+        self.assertTrue(ok)
+        self.assertIn("distance 3", detail)
+        self.assertAlmostEqual(score, 3 / 7)
+
+    def test_threshold_is_respected(self):
+        # A stricter threshold makes the same near-match pass;
+        # a looser one makes it fail. The complement score is
+        # the same either way.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_levenshtein",
+                    "expected": "hello world",
+                    "threshold": 0.99,
+                }
+            ),
+            "hello wrld",
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 1 / 11)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_levenshtein",
+                    "expected": "hello world",
+                    "threshold": 0.90,
+                }
+            ),
+            "hello wrld",
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 1 / 11)
+
+    def test_threshold_zero_fails_everything(self):
+        # Every similarity reaches 0, so no output is distant
+        # enough — the complement score still applies.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_levenshtein",
+                    "expected": "hello world",
+                    "threshold": 0,
+                }
+            ),
+            "goodbye world",
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 7 / 13)
+
+    def test_threshold_above_one_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_levenshtein",
+                        "expected": "hello",
+                        "threshold": 1.5,
+                    }
+                ),
+                "hello",
+            )
+
+    def test_negative_threshold_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_levenshtein",
+                        "expected": "hello",
+                        "threshold": -0.1,
+                    }
+                ),
+                "hello",
+            )
+
+    def test_non_numeric_threshold_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_levenshtein",
+                        "expected": "hello",
+                        "threshold": "high",
+                    }
+                ),
+                "hello",
+            )
+
+    def test_missing_expected_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_levenshtein"}), "hello")
+
+    def test_surrounding_whitespace_does_not_hide_closeness(self):
+        ok, _, score = score_case(
+            _case({"type": "not_levenshtein", "expected": "hello"}),
+            "  hello\n",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_expected_fails_only_empty_output(self):
+        # Like levenshtein negated: an empty expected is close
+        # only to an empty output, so only that fails.
+        ok, _, score = score_case(
+            _case({"type": "not_levenshtein", "expected": ""}), ""
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_levenshtein", "expected": ""}), "hello"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_levenshtein",
+                    "expected": "hello world",
+                    "ignore_case": True,
+                }
+            ),
+            "HELLO WORLD",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_case_matters_without_ignore_case(self):
+        ok, _, score = score_case(
+            _case({"type": "not_levenshtein", "expected": "hello world"}),
+            "HELLO WORLD",
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 10 / 11)
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_levenshtein",
+                        "expected": "hello",
+                        "ignore_case": "yes",
+                    }
+                ),
+                "hello",
+            )
+
+    def test_negates_levenshtein(self):
+        # The verdict negates levenshtein and the score
+        # complements it.
+        for value, expected in (
+            ("hello world", "hello world"),
+            ("hello wrld", "hello world"),
+            ("goodbye world", "hello world"),
+            ("sitting", "kitten"),
+            ("", ""),
+            ("hello", ""),
+        ):
+            with self.subTest(value=value, expected=expected):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {"type": "not_levenshtein", "expected": expected}
+                    ),
+                    value,
+                )
+                lev_ok, _, lev_score = score_case(
+                    _case({"type": "levenshtein", "expected": expected}),
+                    value,
+                )
+                self.assertEqual(not_ok, not lev_ok)
+                self.assertAlmostEqual(not_score, 1.0 - lev_score)
+
+    def test_agrees_with_json_path_not_levenshtein(self):
+        # Against the string at a JSON path this agrees with
+        # json_path_not_levenshtein — verdict and complement
+        # score.
+        for value, expected in (
+            ("hello world", "hello world"),
+            ("hello wrld", "hello world"),
+            ("goodbye world", "hello world"),
+            ("", ""),
+            ("hello", ""),
+        ):
+            with self.subTest(value=value, expected=expected):
+                bare_ok, _, bare_score = score_case(
+                    _case(
+                        {"type": "not_levenshtein", "expected": expected}
+                    ),
+                    value,
+                )
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_levenshtein",
+                            "path": "$.message",
+                            "expected": expected,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                self.assertEqual(bare_ok, path_ok)
+                self.assertAlmostEqual(bare_score, path_score)
 
 
 class TestStartsWithScorer(unittest.TestCase):

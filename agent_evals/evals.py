@@ -20,7 +20,8 @@ Design
 * The ``exact`` scorer and the string scorers (``contains``,
   ``contains_all``, ``contains_any``, ``not_contains``,
   ``starts_with``, ``ends_with``), and the ``fuzzy``, ``not_fuzzy``,
-  ``levenshtein``, ``regex``, and ``contains_regex`` scorers, also accept an optional
+  ``levenshtein``, ``not_levenshtein``, ``regex``, and
+  ``contains_regex`` scorers, also accept an optional
   ``"ignore_case": true``: the expected strings and the output are
   case-folded before comparing (``regex`` and ``contains_regex``
   match with ``re.IGNORECASE``), so ``"Hello"``
@@ -36,6 +37,7 @@ Design
       {"type": "fuzzy", "expected": "hello world", "threshold": 0.8}
       {"type": "not_fuzzy", "expected": "hello world", "threshold": 0.8}
       {"type": "levenshtein", "expected": "hello world", "threshold": 0.8}
+      {"type": "not_levenshtein", "expected": "hello world", "threshold": 0.8}
       {"type": "numeric", "expected": 3.14159, "tolerance": 0.001}
       {"type": "judge", "judge": "stub", "rubric": {"criteria": [...]}}
 
@@ -5197,9 +5199,9 @@ def score_json_path_not_levenshtein(
     one-character edit of a forbidden one, a command that must
     differ from a canned command by more than a misspelled flag, a
     short answer that must not be within a letter or two of a
-    leaked one. There is no bare ``not_levenshtein`` scorer, so it
-    delegates to ``levenshtein`` on the extracted string and
-    negates it: similarity is ``1 - distance / max_len``, where
+    leaked one. It delegates to ``levenshtein`` on the extracted
+    string and negates it (the bare ``not_levenshtein`` scorer
+    does the same to the whole output): similarity is ``1 - distance / max_len``, where
     ``distance`` is the Levenshtein edit distance and ``max_len``
     is the longer of the two stripped strings, like
     ``levenshtein`` — deterministic, standard library only, no
@@ -5227,8 +5229,9 @@ def score_json_path_not_levenshtein(
     value at the path, the one string close to it. For a valid
     string value the pass verdict negates
     ``json_path_levenshtein`` and the score complements it, and
-    against the bare string it negates ``levenshtein`` the same
-    way — those consistency checks are pinned in the tests.
+    against the bare string it agrees with ``not_levenshtein``
+    the same way — those consistency checks are pinned in the
+    tests.
     """
     if not isinstance(expected, str):
         raise ValueError(
@@ -5651,6 +5654,61 @@ def score_levenshtein(
     return ok, detail, similarity
 
 
+def score_not_levenshtein(
+    output: str, expected: str, threshold: float = 0.8, ignore_case: bool = False
+) -> tuple:
+    """Pass when the output is not close enough to the expected
+    string, measured by edit distance.
+
+    The not-levenshtein counterpart of ``score_levenshtein``:
+    where that scorer checks that the whole output is close
+    enough to an expected string, ``not_levenshtein`` checks
+    that it is not — an agent that has to write a fresh code
+    snippet that must not be a one-character edit of a forbidden
+    one, a command that must differ from a canned command by
+    more than a misspelled flag, a short answer that must not
+    be within a letter or two of a leaked one. It delegates to
+    ``levenshtein`` and negates it: similarity is
+    ``1 - distance / max_len``, where ``distance`` is the
+    Levenshtein edit distance and ``max_len`` is the longer of
+    the two stripped strings, like ``levenshtein`` —
+    deterministic, standard library only, no model — and the
+    case passes when the similarity falls below ``threshold``
+    (default 0.8), which must be in [0, 1]. A missing
+    ``expected``, a non-numeric ``threshold``, a ``threshold``
+    outside [0, 1], or a non-boolean ``ignore_case`` is a scorer
+    error, like ``levenshtein``. With ``ignore_case``, both
+    strings are case-folded before the distance is computed,
+    like ``levenshtein``. The score complements ``levenshtein``
+    on the same output: ``1`` minus the similarity, so a wholly
+    dissimilar output scores 1.0, one that nearly reaches the
+    threshold still passes but earns little, and an exact match
+    fails at 0.0. A ``threshold`` of 0 fails every output,
+    because every similarity reaches it, and an empty
+    ``expected`` fails only an empty output, the one string
+    close to it. The pass verdict negates ``levenshtein`` and
+    the score complements it, and against the string at a JSON
+    path it agrees with ``json_path_not_levenshtein`` the same
+    way — those consistency checks are pinned in the tests.
+    """
+    threshold = float(threshold)
+    if not 0.0 <= threshold <= 1.0:
+        raise ValueError(
+            "not_levenshtein scorer requires a 'threshold' in [0, 1]"
+        )
+    lev_passed, detail, similarity = score_levenshtein(
+        output, expected, threshold, ignore_case
+    )
+    if lev_passed:
+        return (
+            False,
+            f"expected output not to be close to "
+            f"{expected.strip()!r}: {detail}",
+            1.0 - similarity,
+        )
+    return True, detail, 1.0 - similarity
+
+
 def score_judge(output: str, case: Case, judges: Optional[dict] = None) -> tuple:
     """Score one case's output with a judge.
 
@@ -5843,6 +5901,8 @@ SCORER_TYPES = (
      "the output is not similar to the expected string"),
     ("levenshtein", {"expected": "hello world", "threshold": 0.8},
      "the output is close enough to the expected string by edit distance"),
+    ("not_levenshtein", {"expected": "hello world", "threshold": 0.8},
+     "the output is not close to the expected string by edit distance"),
     ("starts_with", {"prefix": "The answer is"},
      "the output starts with the prefix"),
     ("ends_with", {"suffix": "is 42"},
@@ -5889,12 +5949,12 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_syllable_count``, ``score_regex_all``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
-    ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
+    ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``,
     ``ends_with``, ``one_of``) and the ``exact``, ``fuzzy``,
-    ``not_fuzzy``, ``levenshtein``, ``regex``,
+    ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
     ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
@@ -6921,6 +6981,17 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         if "expected" not in spec:
             raise ValueError("levenshtein scorer requires an 'expected' value")
         return score_levenshtein(
+            output,
+            str(spec["expected"]),
+            float(spec.get("threshold", 0.8)),
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_levenshtein":
+        if "expected" not in spec:
+            raise ValueError(
+                "not_levenshtein scorer requires an 'expected' value"
+            )
+        return score_not_levenshtein(
             output,
             str(spec["expected"]),
             float(spec.get("threshold", 0.8)),
