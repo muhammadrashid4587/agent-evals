@@ -12496,6 +12496,378 @@ class TestJsonPathTypeTokenRatioScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathHapaxRatioScorer(unittest.TestCase):
+    def test_within_bounds_passes(self):
+        # "one two three one" — 2 words used once of 4: 0.5.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_hapax_ratio",
+                    "path": "$.summary",
+                    "min": 0.5,
+                    "max": 0.9,
+                }
+            ),
+            '{"summary": "one two three one"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("hapax ratio 0.500 (2 of 4 words used once)", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_boundary_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_hapax_ratio",
+                    "path": "$.summary",
+                    "min": 0.5,
+                    "max": 0.5,
+                }
+            ),
+            '{"summary": "one two three one"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.summary", "min": 0.5}
+            ),
+            '{"summary": "one two three"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_max_only_passes(self):
+        # "same same same" — no word used once: 0.0.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.summary", "max": 0.5}
+            ),
+            '{"summary": "same same same"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_below_minimum_partial_credit(self):
+        # "one two one one" — only "two" used once: 0.25 of a 0.8
+        # minimum is 0.3125.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.summary", "min": 0.8}
+            ),
+            '{"summary": "one two one one"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("below minimum 0.8", detail)
+        self.assertAlmostEqual(score, 0.3125)
+
+    def test_repeated_words_score_low(self):
+        # 1 of 4 used once: 0.25 of a 0.5 minimum is 0.5.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.summary", "min": 0.5}
+            ),
+            '{"summary": "one two one one"}',
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 0.5)
+
+    def test_above_maximum_partial_credit(self):
+        # 1.0 of a 0.8 maximum: (2*0.8 - 1.0) / 0.8 = 0.75.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.summary", "max": 0.8}
+            ),
+            '{"summary": "one two three"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("above maximum 0.8", detail)
+        self.assertAlmostEqual(score, 0.75)
+
+    def test_twice_maximum_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.summary", "max": 0.4}
+            ),
+            '{"summary": "one two three"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_zero_forbids_any_word(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.summary", "max": 0}
+            ),
+            '{"summary": "one word here"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_no_words_scores_zero(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.summary", "min": 0.5}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("no words in output", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_no_words_passes_when_min_zero(self):
+        # No words: a ratio of 0 is in range when the minimum is 0,
+        # and when there is no minimum at all.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.summary", "min": 0}
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_hapax_ratio",
+                    "path": "$.summary",
+                    "max": 0.9,
+                }
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_ignore_case_folds_before_counting(self):
+        # Without ignore_case, "The" is used once and "the" twice:
+        # 1/3, above a 0.3 minimum; folded, they are one word used
+        # three times: 0.0, below it.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_hapax_ratio",
+                    "path": "$.summary",
+                    "min": 0.3,
+                }
+            ),
+            '{"summary": "The the the"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_hapax_ratio",
+                    "path": "$.summary",
+                    "min": 0.3,
+                    "ignore_case": True,
+                }
+            ),
+            '{"summary": "The the the"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_hapax_ratio",
+                    "path": "items[0].title",
+                    "min": 0.5,
+                    "max": 0.9,
+                }
+            ),
+            '{"items": [{"title": "one two three one"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.summary", "min": 0.5}
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_hapax_ratio", "path": "$.missing", "min": 0.5}
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 has no words: only a string has a ratio.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_hapax_ratio", "path": "$.v", "min": 0.5}),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_hapax_ratio", "min": 0.5}),
+                '{"summary": "one two three"}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_hapax_ratio", "path": "$.summary"}),
+                '{"summary": "one two three"}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_hapax_ratio",
+                        "path": "$.summary",
+                        "min": 0.9,
+                        "max": 0.5,
+                    }
+                ),
+                '{"summary": "one two three"}',
+            )
+
+    def test_non_number_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_hapax_ratio",
+                        "path": "$.summary",
+                        "min": "many",
+                    }
+                ),
+                '{"summary": "one two three"}',
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_hapax_ratio",
+                        "path": "$.summary",
+                        "min": True,
+                    }
+                ),
+                '{"summary": "one two three"}',
+            )
+
+    def test_out_of_range_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_hapax_ratio",
+                        "path": "$.summary",
+                        "min": 1.5,
+                    }
+                ),
+                '{"summary": "one two three"}',
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_hapax_ratio",
+                        "path": "$.summary",
+                        "max": -0.1,
+                    }
+                ),
+                '{"summary": "one two three"}',
+            )
+
+    def test_non_bool_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_hapax_ratio",
+                        "path": "$.summary",
+                        "min": 0.5,
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"summary": "one two three"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_hapax_ratio",
+                        "path": "$.a..b",
+                        "min": 0.5,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_hapax_ratio_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # hapax_ratio on the bare string — pass, fail, and score.
+        for value, bounds in (
+            ("one two three one", {"min": 0.5, "max": 0.9}),
+            ("one two three", {"min": 1.0, "max": 1.0}),
+            ("one two one", {"min": 0.5}),
+            ("same same same", {"max": 0.5}),
+            ("one two one one", {"min": 0.8}),
+            ("one two three", {"max": 0.8}),
+            ("one two three", {"max": 0.4}),
+            ("   ", {"min": 0.5}),
+            ("   ", {"min": 0}),
+            ("   ", {"max": 0.9}),
+            ("one word here", {"max": 0}),
+            ("The the the", {"min": 0.6, "max": 0.7}),
+            ("The the the", {"min": 0.6, "max": 0.7, "ignore_case": True}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_hapax_ratio",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "hapax_ratio", **bounds}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestKeywordOrderScorer(unittest.TestCase):
     def test_in_order_passes(self):
         ok, detail, score = score_case(

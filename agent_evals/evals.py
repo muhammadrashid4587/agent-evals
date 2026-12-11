@@ -4381,6 +4381,92 @@ def score_json_path_type_token_ratio(
     return passed, f"{detail} at {path}", score
 
 
+def score_json_path_hapax_ratio(
+    output: str,
+    path: str,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON has a
+    hapax ratio in a bounded range.
+
+    The hapax-ratio counterpart of ``score_json_path``: where
+    that scorer checks that the value at a path equals an expected
+    value, ``json_path_hapax_ratio`` checks that a string at a
+    path does not lean on a few words over and over — an agent
+    that has to return a summary that keeps saying something new,
+    a reply that must not loop on one phrase, an answer that must
+    not repeat the same few words. The ratio is the count of
+    words used exactly once divided by the total word count, like
+    ``hapax_ratio``, so 1.0 means no word is repeated and a low
+    ratio means the value leans on a few words — a ratio of 0.5
+    on four words is two words used once each. Words are the
+    whitespace-separated tokens of the stripped value, counted
+    the same way ``word_count`` counts words, and distinctness
+    is by exact token like ``unique_words``, so ``"hello,"`` and
+    ``"hello"`` are different words — the tokenization is
+    deliberately naive, it knows nothing about punctuation. The
+    path is the same dotted language ``json_path`` uses
+    (optional ``$`` prefix, ``[n]`` array indices), so
+    ``$.summary`` and ``items[0].title`` both work. At least one
+    bound is required, and a missing bound is unbounded on that
+    side, so ``{"min": 0.5}`` only sets a floor and ``{"max":
+    0.9}`` only sets a ceiling, and bounds must lie in [0, 1]
+    because a ratio is a fraction of the value's words. An
+    output that is not valid JSON fails with a score of 0.0, a
+    missing key or index fails the same way, and a value at the
+    path that is not a string — a number, a bool, null, an object
+    — fails too, because only a string has words to measure, so
+    a number ``42`` has no hapax ratio even though its string
+    form would be one word. A malformed path is a scorer error.
+    It gives partial credit like ``hapax_ratio``: below the
+    minimum the score is ``ratio / min``, above the maximum it
+    falls linearly to 0 at twice the maximum, so a value just
+    outside the range still earns most of its weight and one
+    wildly outside earns nothing. A maximum of 0 gives no partial
+    credit above it: any word scores 0.0. A value with no words
+    has no ratio to measure: it scores 0.0 unless the minimum is
+    0 (or there is no minimum), in which case a ratio of 0 is in
+    range and it passes. With ``ignore_case``, words are
+    case-folded before counting, so ``"The"`` and ``"the"`` count
+    as one word used twice, not two words used once; the detail
+    still names the ratio, not the folded words. A non-number
+    bound, a bound outside [0, 1], ``min`` above ``max``, or
+    neither bound given is a scorer error. The same string
+    scored the same way agrees with ``hapax_ratio`` on the bare
+    string — that consistency check is pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "json_path_hapax_ratio scorer requires at least one of 'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "json_path_hapax_ratio scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    passed, detail, score = score_hapax_ratio(
+        extracted, minimum, maximum, ignore_case
+    )
+    return passed, f"{detail} at {path}", score
+
+
 def _count_leaves(value: Any) -> int:
     """Count the scalar leaves in an expected JSON value: one per
     scalar, the sum of the elements for a list, the sum of the values
@@ -4874,6 +4960,8 @@ SCORER_TYPES = (
      "the string at the JSON path has a bounded number of syllables"),
     ("json_path_type_token_ratio", {"path": "$.summary", "min": 0.5, "max": 0.9},
      "the type-token ratio of the string at the JSON path falls in a bounded range"),
+    ("json_path_hapax_ratio", {"path": "$.summary", "min": 0.5, "max": 0.9},
+     "the hapax ratio of the string at the JSON path falls in a bounded range"),
     ("json_subset", {"expected": {"status": "ok", "total": 42}},
      "the output JSON contains every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
@@ -4928,7 +5016,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_syllable_count``, ``score_regex_all``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
-    ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, and ``score_judge``). ``judges`` is the registry of judge callables
+    ``score_content_word_ratio``, ``score_fuzzy``, ``score_levenshtein``, ``score_starts_with``, ``score_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``,
@@ -5726,6 +5814,27 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_json_path_type_token_ratio(
+            output,
+            str(spec["path"]),
+            minimum,
+            maximum,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_hapax_ratio":
+        if "path" not in spec:
+            raise ValueError("json_path_hapax_ratio scorer requires a 'path'")
+        minimum = _as_density_bound(spec, "min", kind)
+        maximum = _as_density_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "json_path_hapax_ratio scorer requires at least one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "json_path_hapax_ratio scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_json_path_hapax_ratio(
             output,
             str(spec["path"]),
             minimum,
