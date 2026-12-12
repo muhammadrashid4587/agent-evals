@@ -131,6 +131,253 @@ class TestExactIgnoreCaseScorer(unittest.TestCase):
         self.assertEqual(report.passed, 1)
 
 
+class TestNotExactScorer(unittest.TestCase):
+    def test_different_output_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_exact", "expected": "failed"}), "ok"
+        )
+        self.assertTrue(ok)
+        self.assertIn("output is not 'failed'", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_forbidden_output_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_exact", "expected": "failed"}), "failed"
+        )
+        self.assertFalse(ok)
+        self.assertIn("expected output not to equal 'failed'", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_containing_forbidden_output_passes(self):
+        # not_exact is whole-output equality, not containment:
+        # "failed please" is not "failed".
+        ok, _, score = score_case(
+            _case({"type": "not_exact", "expected": "failed"}),
+            "failed please",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_surrounding_whitespace_does_not_hide_output(self):
+        # Whitespace is ignored on both sides, like exact.
+        ok, _, score = score_case(
+            _case({"type": "not_exact", "expected": " failed "}),
+            "  failed\n",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_expected_fails_only_empty_output(self):
+        ok, _, score = score_case(
+            _case({"type": "not_exact", "expected": ""}), "anything"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("", "  \n"):
+            with self.subTest(output=output):
+                ok, _, score = score_case(
+                    _case({"type": "not_exact", "expected": ""}), output
+                )
+                self.assertFalse(ok)
+                self.assertEqual(score, 0.0)
+
+    def test_ignore_case_matches_other_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_exact",
+                    "expected": "Failed",
+                    "ignore_case": True,
+                }
+            ),
+            "FAILED",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_case_sensitive_by_default(self):
+        ok, _, score = score_case(
+            _case({"type": "not_exact", "expected": "Failed"}), "FAILED"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_ignore_case_false_is_case_sensitive(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_exact",
+                    "expected": "Failed",
+                    "ignore_case": False,
+                }
+            ),
+            "FAILED",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_casefold_folds_german_sharp_s(self):
+        # str.casefold folds ß to ss, like exact, so "straße"
+        # forbids "STRASSE" too under ignore_case.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_exact",
+                    "expected": "straße",
+                    "ignore_case": True,
+                }
+            ),
+            "STRASSE",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_expected_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_exact"}), "ok")
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_exact",
+                        "expected": "failed",
+                        "ignore_case": "true",
+                    }
+                ),
+                "ok",
+            )
+
+    def test_non_string_expected_is_stringified(self):
+        # Like exact, the expected value is coerced with str().
+        ok, _, score = score_case(
+            _case({"type": "not_exact", "expected": 42}), "42"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_exact", "expected": 42}), "43"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_negates_exact(self):
+        # The verdict negates exact and the score complements it,
+        # whitespace, empty expected, and ignore_case included.
+        for output, expected, ignore_case in (
+            ("ok", "failed", False),
+            ("failed", "failed", False),
+            ("failed please", "failed", False),
+            ("  failed\n", "failed", False),
+            ("anything", "", False),
+            ("", "", False),
+            ("FAILED", "Failed", False),
+            ("FAILED", "Failed", True),
+            ("ok", "Failed", True),
+        ):
+            with self.subTest(
+                output=output, expected=expected, ignore_case=ignore_case
+            ):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "not_exact",
+                            "expected": expected,
+                            "ignore_case": ignore_case,
+                        }
+                    ),
+                    output,
+                )
+                exact_ok, _, exact_score = score_case(
+                    _case(
+                        {
+                            "type": "exact",
+                            "expected": expected,
+                            "ignore_case": ignore_case,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not exact_ok)
+                self.assertAlmostEqual(not_score, 1.0 - exact_score)
+
+    def test_agrees_with_single_value_not_one_of(self):
+        # A single forbidden value is the same check either way —
+        # verdict and score, ignore_case included.
+        for output, expected, ignore_case in (
+            ("ok", "failed", False),
+            ("failed", "failed", False),
+            ("failed please", "failed", False),
+            ("  failed\n", "failed", False),
+            ("FAILED", "Failed", True),
+            ("ok", "Failed", True),
+        ):
+            with self.subTest(
+                output=output, expected=expected, ignore_case=ignore_case
+            ):
+                bare_ok, _, bare_score = score_case(
+                    _case(
+                        {
+                            "type": "not_exact",
+                            "expected": expected,
+                            "ignore_case": ignore_case,
+                        }
+                    ),
+                    output,
+                )
+                one_ok, _, one_score = score_case(
+                    _case(
+                        {
+                            "type": "not_one_of",
+                            "values": [expected],
+                            "ignore_case": ignore_case,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(bare_ok, one_ok)
+                self.assertAlmostEqual(bare_score, one_score)
+
+    def test_agrees_with_literal_not_regex(self):
+        # A literal anchored single-pattern not_regex is the same
+        # whole-output check (outputs here carry no surrounding
+        # whitespace, which not_exact strips and not_regex does
+        # not) — verdict and score, ignore_case included.
+        for output, expected, pattern, ignore_case in (
+            ("ok", "failed", r"^failed$", False),
+            ("failed", "failed", r"^failed$", False),
+            ("failed please", "failed", r"^failed$", False),
+            ("a.b", "a.b", r"^a\.b$", False),
+            ("axb", "a.b", r"^a\.b$", False),
+            ("FAILED", "Failed", r"^Failed$", True),
+            ("ok", "Failed", r"^Failed$", True),
+        ):
+            with self.subTest(output=output, expected=expected):
+                bare_ok, _, bare_score = score_case(
+                    _case(
+                        {
+                            "type": "not_exact",
+                            "expected": expected,
+                            "ignore_case": ignore_case,
+                        }
+                    ),
+                    output,
+                )
+                regex_ok, _, regex_score = score_case(
+                    _case(
+                        {
+                            "type": "not_regex",
+                            "patterns": [pattern],
+                            "ignore_case": ignore_case,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(bare_ok, regex_ok)
+                self.assertAlmostEqual(bare_score, regex_score)
+
+
 class TestContainsScorer(unittest.TestCase):
     def test_found(self):
         ok, _, _ = score_case(_case({"type": "contains", "substring": "hello"}), "say hello there")

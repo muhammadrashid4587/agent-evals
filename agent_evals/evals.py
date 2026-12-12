@@ -9,6 +9,7 @@ Design
 * A scorer spec is a plain dict, so suites can live in JSON files::
 
       {"type": "exact", "expected": "19"}
+      {"type": "not_exact", "expected": "failed"}
       {"type": "contains", "substring": "hello"}
       {"type": "contains_all", "substrings": ["hello", "world"]}
       {"type": "contains_any", "substrings": ["hello", "hi"]}
@@ -22,7 +23,8 @@ Design
       {"type": "not_regex", "patterns": ["error", "fail"]}
       {"type": "length", "min_length": 10, "max_length": 100}
 
-* The ``exact`` scorer and the string scorers (``contains``,
+* The ``exact`` and ``not_exact`` scorers and the string
+  scorers (``contains``,
   ``contains_all``, ``contains_any``, ``not_contains``,
   ``starts_with``, ``not_starts_with``, ``ends_with``,
   ``not_ends_with``, ``one_of``, ``not_one_of``), and the
@@ -472,6 +474,46 @@ def score_exact(output: str, expected: str, ignore_case: bool = False) -> tuple:
     ok = _fold(output.strip(), ignore_case) == _fold(expected.strip(), ignore_case)
     detail = "exact match" if ok else f"expected {expected!r}, got {output!r}"
     return ok, detail, 1.0 if ok else 0.0
+
+
+def score_not_exact(
+    output: str, expected: str, ignore_case: bool = False
+) -> tuple:
+    """Pass when the output does not equal the forbidden string.
+
+    The not-exact counterpart of ``score_exact``: where that
+    scorer checks that the whole output equals an expected
+    string, ``not_exact`` checks that it does not — an answer
+    that must not be a canned refusal, a status that must not
+    read exactly ``failed``, a summary that must not echo a
+    forbidden placeholder verbatim. It delegates to ``exact``
+    and negates it: surrounding whitespace is ignored on both
+    sides, like ``exact``, so whitespace does not hide a
+    forbidden answer, and it is whole-output equality, not
+    containment, so ``"failed please"`` is not ``"failed"``.
+    It is all-or-nothing like ``exact``: 1.0 when the output
+    differs from ``expected``, 0.0 when it equals it, so the
+    score complements ``exact``. An empty (or whitespace-only)
+    ``expected`` fails only an empty output, the one string
+    equal to it. A missing ``expected`` or a non-boolean
+    ``ignore_case`` is a scorer error. With ``ignore_case``,
+    both strings are case-folded before comparing, like
+    ``exact``; the detail still names ``expected`` as written
+    in the spec. The pass verdict negates ``exact`` and the
+    score complements it, it agrees with a single-value
+    ``not_one_of``, and a literal anchored single-pattern
+    ``not_regex`` agrees the same way — those consistency
+    checks are pinned in the tests.
+    """
+    exact_passed, _, _ = score_exact(output, expected, ignore_case)
+    if exact_passed:
+        return (
+            False,
+            f"expected output not to equal {expected.strip()!r}, "
+            f"got {output.strip()!r}",
+            0.0,
+        )
+    return True, f"output is not {expected.strip()!r}", 1.0
 
 
 def _fold(text: str, ignore_case: bool) -> str:
@@ -5979,6 +6021,8 @@ def score_judge(output: str, case: Case, judges: Optional[dict] = None) -> tuple
 SCORER_TYPES = (
     ("exact", {"expected": "19"},
      "output equals the expected string"),
+    ("not_exact", {"expected": "failed"},
+     "output does not equal the expected string"),
     ("contains", {"substring": "hello"},
      "output contains the substring"),
     ("contains_all", {"substrings": ["hello", "world"]},
@@ -6177,7 +6221,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``, ``not_starts_with``,
-    ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``fuzzy``,
+    ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``not_exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
     ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
@@ -6194,6 +6238,16 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     kind = spec.get("type")
     if kind == "exact":
         return score_exact(
+            output,
+            str(spec["expected"]),
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_exact":
+        if "expected" not in spec:
+            raise ValueError(
+                "not_exact scorer requires an 'expected' value"
+            )
+        return score_not_exact(
             output,
             str(spec["expected"]),
             _as_bool_option(spec, "ignore_case", kind),

@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Eighty-two scorers: exact match, substring, contains-all,
+- Eighty-three scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
   numeric range, JSON-path count, JSON-path length, JSON-path existence, JSON-path
@@ -103,6 +103,7 @@ detail; the run continues with the remaining cases.
 | type | spec | passes when |
 | --- | --- | --- |
 | `exact` | `{"expected": "19"}` | output equals the expected string (surrounding whitespace ignored; optional `"ignore_case": true` for a case-insensitive match) |
+| `not_exact` | `{"expected": "failed"}` | output does not equal the expected string (surrounding whitespace ignored; optional `"ignore_case": true` for a case-insensitive match) |
 | `contains` | `{"substring": "hello"}` | output contains the substring (optional `"ignore_case": true` for a case-insensitive match) |
 | `contains_all` | `{"substrings": ["hello", "world"]}` | output contains every listed substring (empty list passes; optional `"ignore_case": true`) |
 | `contains_any` | `{"substrings": ["hello", "hi"]}` | output contains at least one listed substring (empty list fails; optional `"ignore_case": true`) |
@@ -186,13 +187,14 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all eighty-two with an example spec and a one-line
+prints all eighty-three with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (82):
+# Scorers (83):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
+#   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   avg_word_length                     {"type": "avg_word_length", "min": 4, "max": 8}  average word length in characters falls in a bounded range
 #   word_length_variance                {"type": "word_length_variance", "min": 1, "max": 9}  word-length variance falls in a bounded range
 #   json_path_count                     {"type": "json_path_count", "path": "$.items", "min": 2, "max": 5}  the number of items at the JSON path falls in a bounded range
@@ -2375,7 +2377,28 @@ that passes a number where a pattern belongs fails loudly instead
 of matching the digits of that number. An invalid regex is a scorer
 error too. It is all-or-nothing: 1.0 on a match, 0.0 otherwise.
 
-The `exact` scorer and the eleven string scorers — `contains`, `contains_all`,
+The `not_exact` scorer is the bare not-exact counterpart of
+`exact`: where `exact` checks that the whole output equals an
+expected string, this one checks that it does not — an answer
+that must not be a canned refusal, a status that must not read
+exactly `failed`, a summary that must not echo a forbidden
+placeholder verbatim. It delegates to `exact` and negates it:
+surrounding whitespace is ignored on both sides, like `exact`,
+so whitespace does not hide a forbidden answer, and it is
+whole-output equality, not containment, so `"failed please"`
+is not `"failed"`. It is all-or-nothing like `exact`: 1.0 when
+the output differs from `expected`, 0.0 when it equals it, so
+the score complements `exact`. An empty (or whitespace-only)
+`expected` fails only an empty output, the one string equal to
+it. It accepts an optional `"ignore_case": true`, case-folding
+both strings like `exact`. A missing `expected` or a
+non-boolean `ignore_case` is a scorer error. The pass verdict
+negates `exact` and the score complements it, it agrees with a
+single-value `not_one_of`, and a literal anchored
+single-pattern `not_regex` agrees the same way — those
+consistency checks are pinned in the tests.
+
+The `exact` and `not_exact` scorers and the eleven string scorers — `contains`, `contains_all`,
 `contains_any`, `not_contains`, `count`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `one_of`, `not_one_of` — and the
 `fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `regex_any`, `regex_all`, `not_regex`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, `json_path_keyword_order`, `json_path_contains_all`, `json_path_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
@@ -2386,7 +2409,7 @@ comparing — `regex`, `contains_regex`, `regex_count`, `regex_any`, `regex_all`
 matches `"hello"` and a forbidden phrase
 fails `not_contains` in any casing. Scores and partial credit are
 unchanged — a `contains_all` case that finds 3 of 4 substrings in
-the wrong case still earns 0.75, and `exact` stays all-or-nothing —
+the wrong case still earns 0.75, and `exact` and `not_exact` stay all-or-nothing —
 and the detail still names the substrings as written in the spec. The option defaults to off, so
 existing suites behave exactly as before, and a non-boolean value
 is a scorer error.
@@ -4645,7 +4668,7 @@ make demo    # run both example suites through the CLI
   rejected as a scorer error, and negation and agreement
   consistency checks against `regex`/`regex_any` and
   `json_path_not_regex` pinned in tests.~~ (done in v1.16.0)
-- `not_exact` scorer: the bare not-exact counterpart of
+- ~~`not_exact` scorer: the bare not-exact counterpart of
   `exact` — it checks that the whole output does not equal
   the listed `expected` string, with surrounding whitespace
   ignored like `exact`, all-or-nothing scoring complementing
@@ -4653,4 +4676,13 @@ make demo    # run both example suites through the CLI
   or a non-boolean `ignore_case` rejected as a scorer error,
   and negation and agreement consistency checks against
   `exact`, single-value `not_one_of`, and a literal
-  single-pattern `not_regex` pinned in tests.
+  single-pattern `not_regex` pinned in tests.~~ (done in v1.17.0)
+- `json_path_not_exact` scorer: the not-exact counterpart of
+  `json_path` — it checks that the value at the JSON path does
+  not equal the listed `expected` value, with an optional
+  `tolerance` for numbers like `json_path`, all-or-nothing
+  scoring complementing `json_path`, a missing `path` or
+  `expected` or an invalid `tolerance` rejected as a scorer
+  error, and negation and agreement consistency checks against
+  `json_path`, single-value `json_path_not_one_of`, and bare
+  `not_exact` on the string at the path pinned in tests.
