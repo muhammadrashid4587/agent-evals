@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Ninety-seven scorers: exact match, not-exact match, substring, contains-all,
+- Ninety-eight scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path count, JSON-path length, JSON-path existence, JSON-path not-existence, JSON-path
@@ -25,7 +25,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   unique words, JSON-path sentence count, JSON-path average sentence
   length, JSON-path sentence length variance, JSON-path average
   word length, JSON-path word length variance, JSON-path readability, JSON-path syllable count, JSON-path type-token ratio, JSON-path hapax ratio, JSON-path stopword ratio, JSON-path
-  content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path contains-all, JSON-path not-contains-all, JSON-path contains-any, JSON-path not-contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON not-subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
+  content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path not-keyword-order, JSON-path contains-all, JSON-path not-contains-all, JSON-path contains-any, JSON-path not-contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON not-subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
   length range,
   numeric range, numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
@@ -173,6 +173,7 @@ detail; the run continues with the remaining cases.
 | `json_path_content_word_ratio` | `{"path": "$.summary", "min": 0.6, "max": 0.9}` | the content word ratio of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `json_path_keyword_density` | `{"path": "$.summary", "keywords": ["step", "verify"], "min": 0.02, "max": 0.10}` | the keyword density of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `json_path_keyword_order` | `{"path": "$.summary", "keywords": ["step", "verify", "done"]}` | the string at the JSON path contains the keywords in the given order (empty list passes; optional `"ignore_case": true`) |
+| `json_path_not_keyword_order` | `{"path": "$.summary", "keywords": ["step", "verify", "done"]}` | the string at the JSON path does not contain the keywords in the given order (empty list fails; all-or-nothing; optional `"ignore_case": true`; invalid JSON, a missing path, or a non-string value fails) |
 | `json_path_contains_all` | `{"path": "$.summary", "substrings": ["hello", "world"]}` | the string at the JSON path contains every listed substring (empty list passes; partial credit is the fraction found; optional `"ignore_case": true`) |
 | `json_path_not_contains_all` | `{"path": "$.summary", "substrings": ["hello", "world"]}` | the string at the JSON path is missing at least one listed substring (empty list fails; all-or-nothing; optional `"ignore_case": true`; invalid JSON, a missing path, or a non-string value fails) |
 | `json_path_contains_any` | `{"path": "$.summary", "substrings": ["hello", "hi"]}` | the string at the JSON path contains at least one listed substring (empty list fails; optional `"ignore_case": true`) |
@@ -201,12 +202,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all ninety-seven with an example spec and a one-line
+prints all ninety-eight with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (97):
+# Scorers (98):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -245,6 +246,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_content_word_ratio        {"type": "json_path_content_word_ratio", "path": "$.summary", "min": 0.6, "max": 0.9}  the content word ratio of the string at the JSON path falls in a bounded range
 #   json_path_keyword_density           {"type": "json_path_keyword_density", "path": "$.summary", "keywords": ["step", "verify"], "min": 0.02, "max": 0.1}  the keyword density of the string at the JSON path falls in a bounded range
 #   json_path_keyword_order             {"type": "json_path_keyword_order", "path": "$.summary", "keywords": ["step", "verify", "done"]}  the string at the JSON path contains the keywords in the given order
+#   json_path_not_keyword_order         {"type": "json_path_not_keyword_order", "path": "$.summary", "keywords": ["step", "verify", "done"]}  the string at the JSON path does not contain the keywords in the given order
 #   json_path_contains_all              {"type": "json_path_contains_all", "path": "$.summary", "substrings": ["hello", "world"]}  the string at the JSON path contains every listed substring
 #   json_path_not_contains_all          {"type": "json_path_not_contains_all", "path": "$.summary", "substrings": ["hello", "world"]}  the string at the JSON path is missing at least one listed substring
 #   json_path_contains_any              {"type": "json_path_contains_any", "path": "$.summary", "substrings": ["hello", "hi"]}  the string at the JSON path contains at least one listed substring
@@ -1491,6 +1493,50 @@ comparing. A missing or non-list `keywords`, a non-boolean
 `ignore_case`, or a malformed path is a scorer error. The same
 string scored the same way agrees with `keyword_order` on the
 bare string — that consistency check is pinned in the tests.
+
+
+The `json_path_not_keyword_order` scorer is the not-in-order
+counterpart of `json_path_keyword_order`: where that scorer
+checks that a string at a path names its steps in sequence,
+this one checks that it does not — an agent whose summary must
+not recite a procedure in sequence, a plan field that must
+leave at least one step out or name them out of sequence. It
+is all-or-nothing where `json_path_keyword_order` gives partial
+credit for the longest ordered prefix: here a value that gets
+every keyword in order scores 0.0, and one that misses or
+misorders any of them scores 1.0, however long the ordered
+prefix was. Each keyword must appear after the previous one
+ends, like `json_path_keyword_order`, so a repeated keyword
+needs a second occurrence, and an empty keyword is present at
+every position. An empty `keywords` list fails, because
+`json_path_keyword_order` passes it vacuously: there is no
+listed keyword the value can be missing or misordering. It
+uses the same path language, so `$.summary` and
+`items[0].title` both work, and the same failure modes as
+`json_path_keyword_order`: an output that is not valid JSON
+fails with a score of 0.0 rather than passing, a missing key
+or index fails the same way, and a value at the path that is
+not a string — a number, a bool, null, an object — fails too,
+because only a string can contain keywords in order, so a
+number `42` is not cleared of naming `"4"` before `"2"` even
+though its string form would; on those inputs this is not a
+bare negation of `json_path_keyword_order`, which also fails
+them. The score is all-or-nothing, complementing
+`json_path_keyword_order` on a string value: 1.0 when the
+keywords do not all appear in order, 0.0 when they do. A
+non-string keyword is a scorer error (where
+`json_path_keyword_order` would coerce it to a string),
+checked over the whole list up front, so a bad element is an
+error even when an earlier keyword is already missing or out
+of order. It accepts an optional `"ignore_case": true`,
+case-folding both the keywords and the value like
+`json_path_keyword_order`. A missing `path`, a missing or
+non-list `keywords`, a non-boolean `ignore_case`, or a
+malformed path is a scorer error. On a string value the pass
+verdict negates `json_path_keyword_order` (empty list
+included), and the same string scored the same way agrees with
+`not_keyword_order` on the bare string — those consistency
+checks are pinned in the tests.
 
 The `json_path_contains_all` scorer is the contains-all
 counterpart of `json_path`: where that scorer checks that the
@@ -2858,7 +2904,7 @@ consistency checks are pinned in the tests.
 
 The `exact` and `not_exact` scorers and the fourteen string scorers — `contains`, `contains_all`,
 `contains_any`, `not_contains`, `not_contains_all`, `not_contains_any`, `not_keyword_order`, `count`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `one_of`, `not_one_of` — and the
-`fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, `not_regex_any`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
+`fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, `not_regex_any`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_not_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
 `{"type": "exact", "expected": "Hello", "ignore_case": true}`.
 When set, the expected strings and the output are case-folded
@@ -5274,7 +5320,7 @@ make demo    # run both example suites through the CLI
   `ignore_case` rejected as a scorer error, and negation
   consistency checks against `keyword_order` pinned in
   tests.~~ (done in v1.31.0)
-- `json_path_not_keyword_order` scorer: the not-in-order
+- ~~`json_path_not_keyword_order` scorer: the not-in-order
   counterpart of `json_path_keyword_order` — it checks that
   the string at a JSON path does not contain the listed
   keywords in the given order, all-or-nothing scoring
@@ -5287,4 +5333,15 @@ make demo    # run both example suites through the CLI
   non-boolean `ignore_case` rejected as a scorer error, and
   negation consistency checks against
   `json_path_keyword_order` and agreement with
-  `not_keyword_order` on the bare string pinned in tests.
+  `not_keyword_order` on the bare string pinned in
+  tests.~~ (done in v1.32.0)
+- `not_count` scorer: the outside-the-bounds counterpart of
+  `count` on the bare output — it checks that the substring
+  occurs a number of times outside the bounded range (below
+  `min` or above `max`), all-or-nothing scoring complementing
+  `count` (where that scorer gives partial credit inside the
+  approach to the band), a missing or empty `substring`, a
+  non-string one, a non-integer or negative bound, `min`
+  above `max`, neither bound given, or a non-boolean
+  `ignore_case` rejected as a scorer error, and negation
+  consistency checks against `count` pinned in tests.

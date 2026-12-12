@@ -5673,6 +5673,84 @@ def score_json_path_keyword_order(
     return passed, f"{detail} at {path}", score
 
 
+def score_json_path_not_keyword_order(
+    output: str,
+    path: str,
+    keywords: list,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON does not
+    contain every listed keyword, in order.
+
+    The not-in-order counterpart of ``score_json_path_keyword_order``:
+    where that scorer checks that a string at a path names its
+    steps in sequence, this one checks that it does not — an agent
+    whose summary must not recite a procedure in sequence, a plan
+    field that must leave at least one step out or name them out
+    of sequence. It delegates to ``keyword_order`` on the extracted
+    string and negates the verdict, so each keyword must appear
+    after the previous one ends, like ``json_path_keyword_order``
+    — a repeated keyword needs a second occurrence — and an empty
+    keyword is present at every position. An empty ``keywords``
+    list fails, because ``json_path_keyword_order`` passes it
+    vacuously — there is no listed keyword the value can be
+    missing or misordering. The path is the same dotted language
+    ``json_path`` uses (optional ``$`` prefix, ``[n]`` array
+    indices), so ``$.summary`` and ``items[0].title`` both work.
+    An output that is not valid JSON fails with a score of 0.0
+    rather than passing, a missing key or index fails the same
+    way, and a value at the path that is not a string — a number,
+    a bool, null, an object — fails too, because only a string
+    can contain keywords in order, so a number ``42`` is not
+    cleared of naming ``"4"`` before ``"2"`` even though its
+    string form would; on those inputs this is not a bare
+    negation of ``json_path_keyword_order``, which also fails
+    them. The score is all-or-nothing, complementing
+    ``json_path_keyword_order`` on a string value: 1.0 when the
+    keywords do not all appear in order, 0.0 when they do, where
+    ``json_path_keyword_order`` gives partial credit for the
+    longest ordered prefix. With ``ignore_case``, keywords and
+    value are case-folded before comparing; the detail still
+    names the keywords as written in the spec. A non-string
+    keyword is a scorer error (where ``json_path_keyword_order``
+    would coerce it to a string), checked over the whole list up
+    front, as are a missing or non-list ``keywords``, a
+    non-boolean ``ignore_case``, and a malformed path. On a
+    string value the pass verdict negates
+    ``json_path_keyword_order``, and the same string scored the
+    same way agrees with ``not_keyword_order`` on the bare
+    string — those consistency checks are pinned in the tests.
+    """
+    for keyword in keywords:
+        if not isinstance(keyword, str):
+            raise ValueError(
+                "json_path_not_keyword_order scorer requires string "
+                "'keywords', "
+                f"got {type(keyword).__name__}"
+            )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    in_order, detail, _ = score_keyword_order(
+        extracted, keywords, ignore_case
+    )
+    if in_order:
+        return False, f"{detail} at {path}", 0.0
+    return True, f"{detail} at {path}", 1.0
+
+
 def score_json_path_contains_all(
     output: str,
     path: str,
@@ -7045,6 +7123,8 @@ SCORER_TYPES = (
      "the keyword density of the string at the JSON path falls in a bounded range"),
     ("json_path_keyword_order", {"path": "$.summary", "keywords": ["step", "verify", "done"]},
      "the string at the JSON path contains the keywords in the given order"),
+    ("json_path_not_keyword_order", {"path": "$.summary", "keywords": ["step", "verify", "done"]},
+     "the string at the JSON path does not contain the keywords in the given order"),
     ("json_path_contains_all", {"path": "$.summary", "substrings": ["hello", "world"]},
      "the string at the JSON path contains every listed substring"),
     ("json_path_not_contains_all", {"path": "$.summary", "substrings": ["hello", "world"]},
@@ -7129,13 +7209,13 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_syllable_count``, ``score_regex_all``, ``score_not_regex``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
-    ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_not_starts_with``, ``score_ends_with``, ``score_not_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
+    ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_not_starts_with``, ``score_ends_with``, ``score_not_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_not_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_keyword_order``, ``not_contains``, ``not_contains_all``, ``not_contains_any``, ``count``, ``starts_with``, ``not_starts_with``,
     ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``not_exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
-    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
+    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_not_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
@@ -8162,6 +8242,23 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             output,
             str(spec["path"]),
             _as_substring_list(spec, kind, key="keywords"),
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_not_keyword_order":
+        if "path" not in spec:
+            raise ValueError(
+                "json_path_not_keyword_order scorer requires a 'path'"
+            )
+        keywords = spec.get("keywords")
+        if not isinstance(keywords, list):
+            raise ValueError(
+                "json_path_not_keyword_order scorer requires a "
+                "'keywords' list"
+            )
+        return score_json_path_not_keyword_order(
+            output,
+            str(spec["path"]),
+            keywords,
             _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "json_path_contains_all":

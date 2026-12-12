@@ -17224,6 +17224,568 @@ class TestJsonPathKeywordOrderScorer(unittest.TestCase):
 
 
 
+class TestJsonPathNotKeywordOrderScorer(unittest.TestCase):
+    def test_out_of_order_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["gather", "verify", "submit"],
+                }
+            ),
+            '{"summary": "first verify the facts, then gather them, '
+            'then submit"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("out of order", detail)
+        self.assertIn("'verify'", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_keyword_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["gather", "verify", "submit"],
+                }
+            ),
+            '{"summary": "gather the facts, then verify them"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("missing", detail)
+        self.assertIn("'submit'", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_none_present_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["a", "b"],
+                }
+            ),
+            '{"summary": "nothing here"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_in_order_fails_with_zero(self):
+        # All-or-nothing: no partial credit however the keywords
+        # are arranged, as long as they all appear in order.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["gather", "verify", "submit"],
+                }
+            ),
+            '{"summary": "first gather the facts, then verify them, '
+            'then submit"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("in order", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_last_scores_one_unlike_keyword_order(self):
+        # All-or-nothing where json_path_keyword_order gives
+        # partial credit for the longest ordered prefix: two of
+        # three in order scores 1.0 here, 2/3 there.
+        output = '{"summary": "gather the facts, then verify them"}'
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["gather", "verify", "submit"],
+                }
+            ),
+            output,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        partial_ok, _, partial_score = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["gather", "verify", "submit"],
+                }
+            ),
+            output,
+        )
+        self.assertFalse(partial_ok)
+        self.assertAlmostEqual(partial_score, 2 / 3)
+
+    def test_empty_list_fails(self):
+        # json_path_keyword_order passes an empty list vacuously,
+        # so its negation fails it: no listed keyword can be
+        # missing or out of order.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": [],
+                }
+            ),
+            '{"summary": "anything"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_keyword_is_present_everywhere(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": [""],
+                }
+            ),
+            '{"summary": "anything"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["gather", ""],
+                }
+            ),
+            '{"summary": "gather the facts"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_repeated_keyword_needs_a_second_occurrence(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["step", "step"],
+                }
+            ),
+            '{"summary": "one step only"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["step", "step"],
+                }
+            ),
+            '{"summary": "step one, then step two"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_keyword_matches_anywhere(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["ell", "orl"],
+                }
+            ),
+            '{"summary": "hello world"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["Gather", "VERIFY"],
+                    "ignore_case": True,
+                }
+            ),
+            '{"summary": "GATHER then verify"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["Gather", "VERIFY"],
+                    "ignore_case": True,
+                }
+            ),
+            '{"summary": "VERIFY then gather"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_case_sensitive_by_default(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["gather", "verify"],
+                }
+            ),
+            '{"summary": "GATHER then VERIFY"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "items[0].title",
+                    "keywords": ["gather", "verify", "submit"],
+                }
+            ),
+            '{"items": [{"title": "verify, gather, submit"}]}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_invalid_json_fails(self):
+        # Not a bare negation: invalid JSON fails here just as it
+        # fails json_path_keyword_order, rather than passing.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": ["gather"],
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.missing",
+                    "keywords": ["gather"],
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 is not cleared of naming "4" before "2":
+        # only a string can contain keywords in order.
+        for value in ("42", "true", "null", '{"a": 1}', '["gather"]'):
+            with self.subTest(value=value):
+                ok, detail, score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_keyword_order",
+                            "path": "$.v",
+                            "keywords": ["4", "2"],
+                        }
+                    ),
+                    '{"v": ' + value + "}",
+                )
+                self.assertFalse(ok)
+                self.assertIn("string", detail)
+                self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_keyword_order",
+                        "keywords": ["gather"],
+                    }
+                ),
+                '{"summary": "gather"}',
+            )
+
+    def test_missing_keywords_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_keyword_order",
+                        "path": "$.summary",
+                    }
+                ),
+                '{"summary": "gather"}',
+            )
+
+    def test_non_list_keywords_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_keyword_order",
+                        "path": "$.summary",
+                        "keywords": "gather",
+                    }
+                ),
+                '{"summary": "gather"}',
+            )
+
+    def test_non_string_keyword_raises(self):
+        # Unlike json_path_keyword_order, which coerces elements
+        # to strings, a non-string keyword is a scorer error here.
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_keyword_order",
+                        "path": "$.summary",
+                        "keywords": [42],
+                    }
+                ),
+                '{"summary": "42"}',
+            )
+
+    def test_non_string_keyword_raises_even_when_one_is_missing(self):
+        # Every keyword is validated up front, so a bad element
+        # is a scorer error even when an earlier keyword is
+        # already missing (which alone would pass this scorer).
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_keyword_order",
+                        "path": "$.summary",
+                        "keywords": ["gather", 42],
+                    }
+                ),
+                '{"summary": "nothing here"}',
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_keyword_order",
+                        "path": "$.summary",
+                        "keywords": ["gather"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"summary": "gather"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_keyword_order",
+                        "path": "$.a..b",
+                        "keywords": ["gather"],
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_negates_json_path_keyword_order(self):
+        # On a string value the verdict negates
+        # json_path_keyword_order on the same keywords, the empty
+        # list included; the score is all-or-nothing, so it
+        # complements the verdict rather than the partial credit
+        # json_path_keyword_order gives.
+        keywords = ["gather", "verify", "submit"]
+        for value in (
+            "gather verify submit",
+            "verify gather submit",
+            "gather verify",
+            "nothing here",
+        ):
+            with self.subTest(value=value):
+                output = '{"summary": ' + json.dumps(value) + "}"
+                not_ok, not_detail, not_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_keyword_order",
+                            "path": "$.summary",
+                            "keywords": keywords,
+                        }
+                    ),
+                    output,
+                )
+                ordered_ok, ordered_detail, _ = score_case(
+                    _case(
+                        {
+                            "type": "json_path_keyword_order",
+                            "path": "$.summary",
+                            "keywords": keywords,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not ordered_ok)
+                self.assertEqual(not_detail, ordered_detail)
+                self.assertEqual(
+                    not_score, 0.0 if ordered_ok else 1.0
+                )
+        output = '{"summary": "anything"}'
+        not_ok, _, not_score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": [],
+                }
+            ),
+            output,
+        )
+        ordered_ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_order",
+                    "path": "$.summary",
+                    "keywords": [],
+                }
+            ),
+            output,
+        )
+        self.assertEqual(not_ok, not ordered_ok)
+        self.assertEqual(not_score, 0.0 if ordered_ok else 1.0)
+
+    def test_agrees_with_not_keyword_order_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # not_keyword_order on the bare string — pass, fail, score.
+        for value, spec in (
+            (
+                "gather the facts, verify them, submit",
+                {"keywords": ["gather", "verify", "submit"]},
+            ),
+            (
+                "verify, then gather, then submit",
+                {"keywords": ["gather", "verify", "submit"]},
+            ),
+            (
+                "gather the facts, verify them",
+                {"keywords": ["gather", "verify", "submit"]},
+            ),
+            ("nothing here", {"keywords": ["a", "b"]}),
+            ("anything", {"keywords": []}),
+            ("anything", {"keywords": [""]}),
+            ("one step only", {"keywords": ["step", "step"]}),
+            ("step one, then step two", {"keywords": ["step", "step"]}),
+            (
+                "GATHER then verify",
+                {"keywords": ["Gather", "VERIFY"], "ignore_case": True},
+            ),
+            ("GATHER then verify", {"keywords": ["Gather", "VERIFY"]}),
+        ):
+            with self.subTest(value=value, spec=spec):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_keyword_order",
+                            "path": "$.summary",
+                            **spec,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_keyword_order", **spec}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertEqual(path_score, bare_score)
+
+    def test_single_keyword_negates_json_path_contains(self):
+        for value in ("hello there", "goodbye for now"):
+            with self.subTest(value=value):
+                output = '{"summary": ' + json.dumps(value) + "}"
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_keyword_order",
+                            "path": "$.summary",
+                            "keywords": ["hello"],
+                        }
+                    ),
+                    output,
+                )
+                contains_ok, _, contains_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_contains",
+                            "path": "$.summary",
+                            "substring": "hello",
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not contains_ok)
+                self.assertEqual(not_score, 1.0 - contains_score)
+
+    def test_out_of_order_passes_contains_all_and_this(self):
+        # Presence without order passes json_path_contains_all
+        # and this scorer, and fails json_path_keyword_order:
+        # order is the only thing being negated.
+        output = '{"summary": "verify then gather then submit"}'
+        keywords = ["gather", "verify", "submit"]
+        unordered = score_case(
+            _case(
+                {
+                    "type": "json_path_contains_all",
+                    "path": "$.summary",
+                    "substrings": keywords,
+                }
+            ),
+            output,
+        )
+        ordered = score_case(
+            _case(
+                {
+                    "type": "json_path_keyword_order",
+                    "path": "$.summary",
+                    "keywords": keywords,
+                }
+            ),
+            output,
+        )
+        not_ordered = score_case(
+            _case(
+                {
+                    "type": "json_path_not_keyword_order",
+                    "path": "$.summary",
+                    "keywords": keywords,
+                }
+            ),
+            output,
+        )
+        self.assertTrue(unordered[0])
+        self.assertFalse(ordered[0])
+        self.assertTrue(not_ordered[0])
+        self.assertEqual(not_ordered[2], 1.0)
+
+
 class TestJsonPathContainsAllScorer(unittest.TestCase):
     def test_all_present_passes(self):
         ok, detail, score = score_case(
