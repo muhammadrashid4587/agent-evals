@@ -88,6 +88,7 @@ EXPECTED_TYPES = [
     "json_path_not_fuzzy",
     "json_path_not_levenshtein",
     "json_subset",
+    "json_not_subset",
     "json_equals",
     "json_not_equals",
     "fuzzy",
@@ -159,7 +160,7 @@ class TestListScorersCli(unittest.TestCase):
     def test_lists_scorers_with_no_suite_and_no_agent(self):
         code, out = self._run(["--list-scorers"])
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (86):", out)
+        self.assertIn("Scorers (87):", out)
         for kind in EXPECTED_TYPES:
             self.assertIn(kind, out)
         self.assertIn('"type": "exact"', out)
@@ -394,6 +395,12 @@ class TestListScorersCli(unittest.TestCase):
             "the value at the JSON path does not exist",
             out,
         )
+        self.assertIn('"type": "json_not_subset"', out)
+        self.assertIn(
+            "the output JSON does not contain every expected field "
+            "with a matching value",
+            out,
+        )
         self.assertIn('"type": "json_not_equals"', out)
         self.assertIn(
             "the output JSON is not deeply equal to the expected value",
@@ -406,7 +413,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--agent", "does.not.exist:agent"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (86):", out)
+        self.assertIn("Scorers (87):", out)
 
     def test_list_scorers_never_reads_a_suite(self):
         # A nonexistent suite path must not matter either: listing
@@ -415,7 +422,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--suite", "does/not/exist.json"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (86):", out)
+        self.assertIn("Scorers (87):", out)
 
     def test_suite_still_required_without_list_scorers(self):
         with self.assertRaises(SystemExit) as caught:

@@ -46,6 +46,7 @@ Design
        "expected": "failed"}
       {"type": "json_path_not_exists", "path": "$.result.error"}
       {"type": "json_subset", "expected": {"status": "ok", "total": 42}}
+      {"type": "json_not_subset", "expected": {"status": "failed"}}
       {"type": "json_equals", "expected": {"status": "ok", "total": 42}}
       {"type": "json_not_equals", "expected": {"status": "failed"}}
       {"type": "fuzzy", "expected": "hello world", "threshold": 0.8}
@@ -5716,6 +5717,72 @@ def score_json_subset(output: str, expected: Any, tolerance: float = 0.0) -> tup
     return False, "; ".join(mismatches), score
 
 
+def score_json_not_subset(
+    output: str, expected: Any, tolerance: float = 0.0
+) -> tuple:
+    """Pass when the output JSON does not contain every expected value.
+
+    The not-subset counterpart of ``score_json_subset``: where that
+    scorer checks that the output JSON contains every field of an
+    expected object with a matching value, this one checks that it
+    does not — a response that must not carry a forbidden
+    status/total pair, a payload that must not echo a canned error
+    shape, a result that must not contain a known-bad combination
+    of fields even alongside extra ones. The comparison is the
+    same subset match ``json_subset`` uses: ``expected`` is an
+    object, nested objects match by subset recursively, lists
+    match pairwise by position with the same length (a dict inside
+    a list is itself a subset match), extra keys in the output do
+    not stop the subset from matching, numbers compare numerically
+    (``1`` equals ``1.0``) or within an optional ``tolerance``,
+    recursively, and ``bool`` is never accepted as ``int``, so
+    ``true`` does not match ``1``. An empty ``expected`` object
+    matches any output object, so it fails there, while a
+    non-object output cannot contain the subset and passes. An
+    output that is not valid JSON fails with a score of 0.0
+    rather than passing — unparseable output is not evidence the
+    forbidden fields are absent, so this is not a bare negation
+    of ``json_subset`` on that input. A missing or non-object
+    ``expected``, an ``expected`` that is not valid strict JSON
+    (not serialisable, or containing NaN/Infinity), or a
+    non-numeric, negative, NaN, or infinite ``tolerance`` is a
+    scorer error. The score is all-or-nothing, unlike the
+    partial credit ``json_subset`` gives: 1.0 when the subset
+    does not match, 0.0 when it does, so on valid JSON the
+    verdict negates ``json_subset`` — that consistency check is
+    pinned in the tests.
+    """
+    if not isinstance(expected, dict):
+        raise ValueError(
+            "json_not_subset scorer requires an 'expected' object"
+        )
+    tolerance = _validate_tolerance(tolerance, "json_not_subset")
+    try:
+        json.dumps(expected, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "json_not_subset scorer requires an 'expected' object "
+            f"that is valid JSON: {exc}"
+        ) from exc
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    _, _, mismatches = _subset_check(expected, value, "$", tolerance)
+    if mismatches:
+        return (
+            True,
+            f"JSON subset does not match: {'; '.join(mismatches)}",
+            1.0,
+        )
+    return (
+        False,
+        f"expected JSON not to contain subset {expected!r}, "
+        f"got {value!r}",
+        0.0,
+    )
+
+
 def _json_multiset_match(
     got: list, expected: list, ignore_order: bool, tolerance: float
 ) -> bool:
@@ -6313,6 +6380,8 @@ SCORER_TYPES = (
      "the string at the JSON path is not close to the expected string by edit distance"),
     ("json_subset", {"expected": {"status": "ok", "total": 42}},
      "the output JSON contains every expected field with a matching value"),
+    ("json_not_subset", {"expected": {"status": "failed"}},
+     "the output JSON does not contain every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
      "the output JSON is deeply equal to the expected value"),
     ("json_not_equals", {"expected": {"status": "failed"}},
@@ -7414,6 +7483,14 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             raise ValueError("json_subset scorer requires an 'expected' object")
         return score_json_subset(
             output, spec["expected"], float(spec.get("tolerance", 0.0))
+        )
+    if kind == "json_not_subset":
+        if "expected" not in spec:
+            raise ValueError(
+                "json_not_subset scorer requires an 'expected' object"
+            )
+        return score_json_not_subset(
+            output, spec["expected"], spec.get("tolerance", 0.0)
         )
     if kind == "json_equals":
         if "expected" not in spec:

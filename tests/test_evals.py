@@ -20564,6 +20564,305 @@ class TestJsonNotEqualsScorer(unittest.TestCase):
         self.assertEqual(report.results[0].score, 1.0)
 
 
+class TestJsonNotSubsetScorer(unittest.TestCase):
+    def test_different_object_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_not_subset",
+                   "expected": {"status": "failed"}}),
+            '{"status": "ok", "total": 42}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("JSON subset does not match", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_key_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_not_subset",
+                   "expected": {"status": "failed", "total": 42}}),
+            '{"status": "failed"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("total", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_subset_match_fails_despite_extra_keys(self):
+        # Subset match, unlike json_not_equals: extra keys do not
+        # stop the forbidden fields from being present.
+        ok, detail, score = score_case(
+            _case({"type": "json_not_subset",
+                   "expected": {"status": "failed"}}),
+            '{"status": "failed", "request_id": "abc", "took_ms": 3}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("expected JSON not to contain subset", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_partial_match_passes_all_or_nothing(self):
+        # json_subset gives partial credit here (0.5); the
+        # not-subset score is all-or-nothing, not its complement.
+        spec = {"expected": {"status": "ok", "total": 42}}
+        sub_ok, _, sub_score = score_case(
+            _case({"type": "json_subset", **spec}), '{"status": "ok"}')
+        ok, _, score = score_case(
+            _case({"type": "json_not_subset", **spec}), '{"status": "ok"}')
+        self.assertFalse(sub_ok)
+        self.assertAlmostEqual(sub_score, 0.5)
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_nested_subset_match_fails_and_mismatch_passes(self):
+        spec = {"type": "json_not_subset",
+                "expected": {"result": {"total": 42, "currency": "USD"}}}
+        ok, _, score = score_case(
+            _case(spec),
+            '{"result": {"total": 42, "currency": "USD", "items": []},'
+            ' "debug": true}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(spec),
+            '{"result": {"total": 43, "currency": "USD"}}')
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_list_items_are_subsets(self):
+        spec = {"type": "json_not_subset",
+                "expected": {"items": [{"id": 1}, {"id": 2}]}}
+        ok, _, score = score_case(
+            _case(spec),
+            '{"items": [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}]}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, _ = score_case(
+            _case(spec),
+            '{"items": [{"id": 1, "name": "a"}, {"id": 3, "name": "b"}]}')
+        self.assertTrue(ok)
+
+    def test_list_length_and_order_matter(self):
+        spec = {"type": "json_not_subset",
+                "expected": {"items": [1, 2]}}
+        for output in ['{"items": [1]}', '{"items": [1, 2, 3]}',
+                       '{"items": [2, 1]}']:
+            ok, _, score = score_case(_case(spec), output)
+            self.assertTrue(ok, output)
+            self.assertEqual(score, 1.0)
+
+    def test_wrong_type_and_non_object_output_pass(self):
+        spec = {"type": "json_not_subset",
+                "expected": {"user": {"id": 7}}}
+        ok, _, _ = score_case(_case(spec), '{"user": [7]}')
+        self.assertTrue(ok)
+        for output in ['[7]', '"failed"', "42", "null", "true"]:
+            ok, _, score = score_case(
+                _case({"type": "json_not_subset",
+                       "expected": {"status": "failed"}}),
+                output,
+            )
+            self.assertTrue(ok, output)
+            self.assertEqual(score, 1.0)
+
+    def test_empty_expected_fails_on_object_passes_on_non_object(self):
+        # An empty expected object is a subset of any output
+        # object, like json_subset passing vacuously there.
+        spec = {"type": "json_not_subset", "expected": {}}
+        ok, _, score = score_case(_case(spec), '{"anything": true}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(_case(spec), "[1, 2]")
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_int_and_float_are_equal(self):
+        ok, _, score = score_case(
+            _case({"type": "json_not_subset", "expected": {"total": 42}}),
+            '{"total": 42.0, "extra": true}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_type_strictness(self):
+        for expected, output in [({"flag": 1}, '{"flag": true}'),
+                                 ({"flag": True}, '{"flag": 1}'),
+                                 ({"total": 42}, '{"total": "42"}'),
+                                 ({"note": None}, '{"note": false}'),
+                                 ({"status": "failed"},
+                                  '{"status": "Failed"}')]:
+            ok, _, score = score_case(
+                _case({"type": "json_not_subset", "expected": expected}),
+                output,
+            )
+            self.assertTrue(ok, (expected, output))
+            self.assertEqual(score, 1.0)
+
+    def test_null_value_matches_and_fails(self):
+        ok, _, score = score_case(
+            _case({"type": "json_not_subset",
+                   "expected": {"note": None}}),
+            '{"note": null, "other": 1}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_invalid_json_output_fails_rather_than_passing(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_not_subset", "expected": {"a": 1}}),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_expected_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_not_subset"}), "{}")
+
+    def test_non_object_expected_raises(self):
+        for expected in [[1, 2], "failed", 42, None, True]:
+            with self.assertRaises(ValueError):
+                score_case(
+                    _case({"type": "json_not_subset",
+                           "expected": expected}),
+                    '{"a": 1}',
+                )
+
+    def test_non_serialisable_and_nan_expected_raise(self):
+        for expected in [{"a": {1, 2}}, {"a": float("nan")},
+                         {"a": float("inf")},
+                         {"a": {"b": float("-inf")}}]:
+            with self.assertRaises(ValueError):
+                score_case(
+                    _case({"type": "json_not_subset",
+                           "expected": expected}),
+                    "{}",
+                )
+
+    def test_tolerance_within_matches_and_fails(self):
+        ok, _, score = score_case(
+            _case({"type": "json_not_subset",
+                   "expected": {"pi": 3.14}, "tolerance": 0.01}),
+            '{"pi": 3.14159, "extra": 1}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_tolerance_outside_passes(self):
+        ok, _, score = score_case(
+            _case({"type": "json_not_subset",
+                   "expected": {"pi": 3.14}, "tolerance": 0.001}),
+            '{"pi": 3.14159}')
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_tolerance_applies_to_nested_numbers(self):
+        spec = {"type": "json_not_subset",
+                "expected": {"result": {"total": 42.0,
+                                        "items": [1.5, 2.5]}},
+                "tolerance": 0.1}
+        ok, _, _ = score_case(
+            _case(spec),
+            '{"result": {"total": 42.05, "items": [1.55, 2.45],'
+            ' "extra": true}}')
+        self.assertFalse(ok)
+        ok, _, _ = score_case(
+            _case(spec),
+            '{"result": {"total": 42.2, "items": [1.5, 2.5]}}')
+        self.assertTrue(ok)
+
+    def test_tolerance_zero_is_exact(self):
+        spec = {"type": "json_not_subset",
+                "expected": {"value": 1.5}, "tolerance": 0}
+        ok, _, _ = score_case(_case(spec), '{"value": 1.5}')
+        self.assertFalse(ok)
+        ok, _, _ = score_case(_case(spec), '{"value": 1.5000001}')
+        self.assertTrue(ok)
+
+    def test_tolerance_does_not_loosen_non_numbers(self):
+        ok, _, _ = score_case(
+            _case({"type": "json_not_subset",
+                   "expected": {"a": "x", "b": True},
+                   "tolerance": 10}),
+            '{"a": "y", "b": 1}')
+        self.assertTrue(ok)
+
+    def test_invalid_tolerance_raises(self):
+        for tolerance in [-0.5, "0.5", True, float("nan"),
+                          float("inf")]:
+            with self.assertRaises(ValueError):
+                score_case(
+                    _case({"type": "json_not_subset",
+                           "expected": {"a": 1},
+                           "tolerance": tolerance}),
+                    '{"a": 2}',
+                )
+
+    def test_negates_json_subset_on_valid_json(self):
+        cases = [
+            ({"expected": {"status": "ok", "total": 42}},
+             '{"status": "ok", "total": 42, "extra": true}'),
+            ({"expected": {"status": "ok", "total": 42}},
+             '{"status": "ok", "total": 43}'),
+            ({"expected": {"status": "ok", "total": 42}},
+             '{"status": "ok"}'),
+            ({"expected": {"result": {"total": 42}}},
+             '{"result": {"total": 42, "items": []}}'),
+            ({"expected": {"items": [{"id": 1}]}},
+             '{"items": [{"id": 1, "name": "a"}]}'),
+            ({"expected": {"items": [1, 2]}}, '{"items": [2, 1]}'),
+            ({"expected": {"flag": 1}}, '{"flag": true}'),
+            ({"expected": {"total": 42}}, '{"total": 42.0}'),
+            ({"expected": {"note": None}}, '{"note": null}'),
+            ({"expected": {}}, '{"anything": true}'),
+            ({"expected": {}}, "[1, 2]"),
+            ({"expected": {"status": "failed"}}, '"failed"'),
+            ({"expected": {"pi": 3.14}, "tolerance": 0.01},
+             '{"pi": 3.14159}'),
+            ({"expected": {"pi": 3.14}, "tolerance": 0.001},
+             '{"pi": 3.14159}'),
+        ]
+        for spec, output in cases:
+            sub_ok, _, sub_score = score_case(
+                _case({"type": "json_subset", **spec}), output)
+            not_ok, _, not_score = score_case(
+                _case({"type": "json_not_subset", **spec}), output)
+            self.assertEqual(not_ok, not sub_ok, (spec, output))
+            # All-or-nothing: complements json_subset only at its
+            # 0.0/1.0 extremes, not at partial credit.
+            self.assertIn(not_score, (0.0, 1.0), (spec, output))
+            # (An empty expected against a non-object is the one
+            # exception: json_subset fails it but still scores 1.0,
+            # having zero expected leaves to miss.)
+            if sub_score in (0.0, 1.0) and spec["expected"]:
+                self.assertEqual(
+                    not_score, 1.0 - sub_score, (spec, output))
+
+    def test_invalid_json_fails_both_subset_scorers(self):
+        for kind in ["json_subset", "json_not_subset"]:
+            ok, _, score = score_case(
+                _case({"type": kind, "expected": {"a": 1}}),
+                "{not json",
+            )
+            self.assertFalse(ok, kind)
+            self.assertEqual(score, 0.0, kind)
+
+    def test_flows_through_suite_json(self):
+        suite = Suite.from_dict(
+            {
+                "name": "json-not-subset-demo",
+                "cases": [
+                    {
+                        "id": "not-failed",
+                        "prompt": "Return the status object.",
+                        "scorer": {
+                            "type": "json_not_subset",
+                            "expected": {"status": "failed"},
+                        },
+                    }
+                ],
+            }
+        )
+        report = run_suite(
+            suite, lambda prompt: '{"status": "ok", "total": 42}')
+        self.assertEqual(report.passed, 1)
+        self.assertEqual(report.results[0].score, 1.0)
+
+
 class TestIgnoreCaseScorers(unittest.TestCase):
     def test_contains_matches_other_case(self):
         ok, _, _ = score_case(

@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Eighty-six scorers: exact match, not-exact match, substring, contains-all,
+- Eighty-seven scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path count, JSON-path length, JSON-path existence, JSON-path not-existence, JSON-path
@@ -25,7 +25,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   unique words, JSON-path sentence count, JSON-path average sentence
   length, JSON-path sentence length variance, JSON-path average
   word length, JSON-path word length variance, JSON-path readability, JSON-path syllable count, JSON-path type-token ratio, JSON-path hapax ratio, JSON-path stopword ratio, JSON-path
-  content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path contains-all, JSON-path contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
+  content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path contains-all, JSON-path contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON not-subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
   length range,
   numeric range, numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
@@ -172,6 +172,7 @@ detail; the run continues with the remaining cases.
 | `json_path_not_fuzzy` | `{"path": "$.message", "expected": "hello world", "threshold": 0.8}` | the string at the JSON path is not similar to the expected string (SequenceMatcher ratio below `threshold`, default 0.8; score complements `json_path_fuzzy`; optional `"ignore_case": true`) |
 | `json_path_not_levenshtein` | `{"path": "$.message", "expected": "hello world", "threshold": 0.8}` | the string at the JSON path is not close to the expected string by edit distance (similarity `1 - distance / max_len` below `threshold`, default 0.8; score complements `json_path_levenshtein`; optional `"ignore_case": true`) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
+| `json_not_subset` | `{"expected": {"status": "failed"}}` | the output JSON does not contain every expected field with a matching value; extra fields do not stop the subset matching (optional `tolerance` for numbers; invalid JSON fails) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
 | `json_not_equals` | `{"expected": {"status": "failed"}}` | the output JSON is not deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers; invalid JSON fails) |
 | `fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is similar enough to the expected string (SequenceMatcher ratio at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
@@ -190,12 +191,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all eighty-six with an example spec and a one-line
+prints all eighty-seven with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (86):
+# Scorers (87):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -1590,6 +1591,33 @@ the score is the fraction of expected leaf values that matched, so
 a case that gets most of the fields right still earns most of its
 weight. An empty `expected` object passes vacuously; a non-object
 `expected` is a scorer error.
+
+The `json_not_subset` scorer is the not-subset counterpart of
+`json_subset`: where that scorer checks that the output JSON
+contains every field of an expected object with a matching value,
+this one checks that it does not — a response that must not carry
+a forbidden status/total pair, a payload that must not echo a
+canned error shape, a result that must not contain a known-bad
+combination of fields even alongside extra ones. The comparison
+is the same subset match `json_subset` uses: nested objects match
+by subset recursively, lists match pairwise by position with the
+same length (a dict inside a list is itself a subset match),
+extra keys in the output do not stop the subset from matching,
+numbers compare numerically, so `1` equals `1.0`, or within an
+optional `"tolerance"`, recursively, and `bool` is never accepted
+as `int`, so `true` does not match `1`. An empty `expected`
+object matches any output object, so it fails there, while a
+non-object output cannot contain the subset and passes. An output
+that is not valid JSON fails rather than passing: unparseable
+output is not evidence the forbidden fields are absent, so this
+is not a bare negation of `json_subset` on that input. A missing
+or non-object `expected`, an `expected` value that is not valid
+strict JSON (not serialisable, or containing NaN/Infinity), or a
+non-numeric, negative, NaN, or infinite `tolerance` is a scorer
+error. The score is all-or-nothing, unlike the partial credit
+`json_subset` gives: 1.0 when the subset does not match, 0.0 when
+it does, so on valid JSON the verdict negates `json_subset` —
+that consistency check is pinned in the tests.
 
 The `json_equals` scorer is the strict counterpart of `json_subset`:
 it passes when the output JSON is deeply equal to the expected value
@@ -4780,7 +4808,7 @@ make demo    # run both example suites through the CLI
   `expected` or an invalid option rejected as a scorer error,
   and negation consistency checks against `json_equals` pinned
   in tests.~~ (done in v1.20.0)
-- `json_not_subset` scorer: the not-subset counterpart of
+- ~~`json_not_subset` scorer: the not-subset counterpart of
   `json_subset` — it checks that the output JSON does not
   contain every expected field with a matching value, with the
   same optional `tolerance` handling as `json_subset`,
@@ -4788,4 +4816,11 @@ make demo    # run both example suites through the CLI
   JSON, invalid JSON failing rather than passing, a missing or
   non-object `expected` or an invalid `tolerance` rejected as a
   scorer error, and negation consistency checks against
-  `json_subset` pinned in tests.
+  `json_subset` pinned in tests.~~ (done in v1.21.0)
+- `json_not_schema` scorer: the not-shape counterpart of
+  `json_schema` — it checks that the output JSON does not match
+  the listed `schema` shape, all-or-nothing scoring complementing
+  `json_schema` on valid JSON, invalid JSON failing rather than
+  passing, a missing or malformed `schema` rejected as a scorer
+  error, and negation consistency checks against `json_schema`
+  pinned in tests.
