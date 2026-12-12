@@ -1608,6 +1608,257 @@ class TestNotRegexAllScorer(unittest.TestCase):
                 self.assertAlmostEqual(bare_score, path_score)
 
 
+
+class TestNotRegexAnyScorer(unittest.TestCase):
+    def test_none_match_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_regex_any", "patterns": [r"^\d+$", "yes|no"]}
+            ),
+            "maybe later",
+        )
+        self.assertTrue(ok)
+        self.assertIn("none of the patterns matched", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_one_match_fails_unlike_not_regex_all(self):
+        # Stricter than not_regex_all, which only requires that
+        # not every pattern matches: here one of two matching
+        # fails with a zero score, where not_regex gives partial
+        # credit for the fraction not matched.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_regex_any", "patterns": [r"error", r"\d+"]}
+            ),
+            "error: disk full",
+        )
+        self.assertFalse(ok)
+        self.assertIn("matched", detail)
+        self.assertEqual(score, 0.0)
+        weak_ok, _, weak_score = score_case(
+            _case(
+                {"type": "not_regex_all", "patterns": [r"error", r"\d+"]}
+            ),
+            "error: disk full",
+        )
+        self.assertTrue(weak_ok)
+        self.assertEqual(weak_score, 1.0)
+        partial_ok, _, partial_score = score_case(
+            _case({"type": "not_regex", "patterns": [r"error", r"\d+"]}),
+            "error: disk full",
+        )
+        self.assertFalse(partial_ok)
+        self.assertAlmostEqual(partial_score, 0.5)
+
+    def test_all_match_fails_with_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_regex_any", "patterns": [r"error", r"\d+"]}
+            ),
+            "error 42: disk full",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_patterns_pass(self):
+        # regex_any fails an empty list, so its negation passes
+        # it: no listed pattern can match.
+        ok, detail, score = score_case(
+            _case({"type": "not_regex_any", "patterns": []}),
+            "anything at all",
+        )
+        self.assertTrue(ok)
+        self.assertIn("none of the patterns matched", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_unanchored_pattern_matches_anywhere(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_regex_any", "patterns": [r"\d+", r"minutes"]}
+            ),
+            "took 42 seconds",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_anchored_pattern_only_matches_whole_output(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_regex_any", "patterns": [r"^\d+$", r"minutes"]}
+            ),
+            "took 42 seconds",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_empty_pattern_matches_everywhere(self):
+        ok, _, score = score_case(
+            _case({"type": "not_regex_any", "patterns": [""]}), "anything"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_regex_any",
+                    "patterns": [r"^ok$", r"done"],
+                    "ignore_case": True,
+                }
+            ),
+            "pending",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_regex_any",
+                    "patterns": [r"ok", r"done"],
+                    "ignore_case": True,
+                }
+            ),
+            "OK, DONE",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_case_sensitive_by_default(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_regex_any", "patterns": [r"ok", r"done"]}
+            ),
+            "OK, DONE",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_patterns_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_regex_any"}), "ok")
+
+    def test_non_list_patterns_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_regex_any", "patterns": r"\d+"}), "42"
+            )
+
+    def test_non_string_pattern_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_regex_any", "patterns": [42]}), "42"
+            )
+
+    def test_invalid_regex_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_regex_any", "patterns": [r"(["]}), "x"
+            )
+
+    def test_invalid_regex_raises_even_after_a_match(self):
+        # Every pattern is compiled up front, so a bad pattern is
+        # a scorer error even when an earlier pattern already
+        # matched (which alone would fail this scorer).
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_regex_any",
+                        "patterns": [r"error", r"(["],
+                    }
+                ),
+                "error: disk full",
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_regex_any",
+                        "patterns": [r"x"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                "x",
+            )
+
+    def test_negates_regex_any(self):
+        # The verdict negates regex_any on the same patterns and
+        # the all-or-nothing score complements it, the empty
+        # list included.
+        patterns = [r"error", r"\d+", r"fail"]
+        for output in ("all done", "error here", "error fail 42"):
+            with self.subTest(output=output):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {"type": "not_regex_any", "patterns": patterns}
+                    ),
+                    output,
+                )
+                any_ok, _, any_score = score_case(
+                    _case({"type": "regex_any", "patterns": patterns}),
+                    output,
+                )
+                self.assertEqual(not_ok, not any_ok)
+                self.assertEqual(not_score, 1.0 - any_score)
+        not_ok, _, not_score = score_case(
+            _case({"type": "not_regex_any", "patterns": []}), "anything"
+        )
+        any_ok, _, any_score = score_case(
+            _case({"type": "regex_any", "patterns": []}), "anything"
+        )
+        self.assertEqual(not_ok, not any_ok)
+        self.assertEqual(not_score, 1.0 - any_score)
+
+    def test_single_pattern_negates_regex(self):
+        for output in ("item 42", "no digits here"):
+            with self.subTest(output=output):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {"type": "not_regex_any", "patterns": [r"\d+"]}
+                    ),
+                    output,
+                )
+                regex_ok, _, regex_score = score_case(
+                    _case({"type": "regex", "pattern": r"\d+"}),
+                    output,
+                )
+                self.assertEqual(not_ok, not regex_ok)
+                self.assertEqual(not_score, 1.0 - regex_score)
+
+    def test_agrees_with_json_path_not_regex_any(self):
+        # Against the string at a JSON path this agrees with
+        # json_path_not_regex_any — verdict and score, empty
+        # list included.
+        for value, patterns in (
+            ("maybe later", [r"^\d+$", "yes|no"]),
+            ("error: disk full", [r"error", r"\d+"]),
+            ("error 42", [r"error", r"\d+"]),
+            ("anything at all", []),
+        ):
+            with self.subTest(value=value, patterns=patterns):
+                bare_ok, _, bare_score = score_case(
+                    _case(
+                        {"type": "not_regex_any", "patterns": patterns}
+                    ),
+                    value,
+                )
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_regex_any",
+                            "path": "$.message",
+                            "patterns": patterns,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                self.assertEqual(bare_ok, path_ok)
+                self.assertAlmostEqual(bare_score, path_score)
+
+
 class TestWordCountScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         ok, detail, score = score_case(
