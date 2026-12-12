@@ -23932,6 +23932,319 @@ class TestLengthScorer(unittest.TestCase):
         self.assertEqual(report.results[0].score, 1.0)
 
 
+class TestNotLengthScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_length", "min_length": 10, "max_length": 20}
+            ),
+            "hello",
+        )
+        self.assertTrue(ok)
+        self.assertIn("length 5 characters below minimum 10", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_length", "min_length": 10, "max_length": 20}
+            ),
+            "x" * 21,
+        )
+        self.assertTrue(ok)
+        self.assertIn("length 21 characters above maximum 20", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails_with_zero(self):
+        # All-or-nothing: inside the band scores 0.0 however
+        # close to an edge the length sits.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_length", "min_length": 10, "max_length": 20}
+            ),
+            "hello world",
+        )
+        self.assertFalse(ok)
+        self.assertIn("length 11 characters within", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        for output in ("0123456789", "01234567890123456789"):
+            ok, _, score = score_case(
+                _case(
+                    {
+                        "type": "not_length",
+                        "min_length": 10,
+                        "max_length": 20,
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_min_only_passes_only_below(self):
+        ok, _, score = score_case(
+            _case({"type": "not_length", "min_length": 10}), "hello"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_length", "min_length": 5}), "x" * 100
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only_passes_only_above(self):
+        ok, _, score = score_case(
+            _case({"type": "not_length", "max_length": 10}),
+            "0123456789abcde",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_length", "max_length": 5}), ""
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_always_fails(self):
+        # length passes min_length 0 for every output, so its
+        # negation fails every output: no length falls below zero.
+        for output in ("", "x", "hello world"):
+            ok, _, score = score_case(
+                _case({"type": "not_length", "min_length": 0}), output
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_zero_passes_on_any_output(self):
+        ok, _, score = score_case(
+            _case({"type": "not_length", "max_length": 0}), "x"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_length", "max_length": 0}), ""
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_all_or_nothing_unlike_length_partial_credit(self):
+        # Just below the band scores 1.0 here where length gives
+        # partial credit for the approach (5 of a 10 minimum).
+        ok, _, score = score_case(
+            _case({"type": "not_length", "min_length": 10}), "hello"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        partial_ok, _, partial_score = score_case(
+            _case({"type": "length", "min_length": 10}), "hello"
+        )
+        self.assertFalse(partial_ok)
+        self.assertAlmostEqual(partial_score, 0.5)
+
+    def test_words_unit(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_length",
+                    "min_length": 2,
+                    "max_length": 4,
+                    "unit": "words",
+                }
+            ),
+            "one",
+        )
+        self.assertTrue(ok)
+        self.assertIn("length 1 words below minimum 2", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_length",
+                    "min_length": 2,
+                    "max_length": 4,
+                    "unit": "words",
+                }
+            ),
+            "one two three four five",
+        )
+        self.assertTrue(ok)
+        self.assertIn("length 5 words above maximum 4", detail)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_length",
+                    "min_length": 2,
+                    "max_length": 4,
+                    "unit": "words",
+                }
+            ),
+            "one two three",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_surrounding_whitespace_ignored(self):
+        # Stripped like length: "  hello  " is 5 characters, so it
+        # falls below a minimum of 6 and passes here.
+        ok, _, score = score_case(
+            _case({"type": "not_length", "min_length": 6}),
+            "  hello  \n",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_integral_float_bound_accepted(self):
+        ok, _, _ = score_case(
+            _case({"type": "not_length", "min_length": 10.0}), "hello"
+        )
+        self.assertTrue(ok)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_length"}), "hello")
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_length", "min_length": -1}), "hello"
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_length", "max_length": -5}), "hello"
+            )
+
+    def test_non_integer_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_length", "min_length": 10.5}), "hello"
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_length", "min_length": "10"}), "hello"
+            )
+
+    def test_boolean_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_length", "min_length": True}), "hello"
+            )
+
+    def test_minimum_above_maximum_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_length",
+                        "min_length": 20,
+                        "max_length": 10,
+                    }
+                ),
+                "hello",
+            )
+
+    def test_unknown_unit_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_length", "max_length": 10, "unit": "bytes"}
+                ),
+                "hello",
+            )
+
+    def test_non_string_unit_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_length", "max_length": 10, "unit": 5}),
+                "hello",
+            )
+
+    def test_negates_length(self):
+        # The pass verdict negates length on the same bounds and
+        # unit, and the score is all-or-nothing.
+        specs = (
+            {"min_length": 10, "max_length": 20},
+            {"min_length": 5},
+            {"max_length": 5},
+            {"min_length": 0},
+            {"max_length": 0},
+            {"min_length": 5, "max_length": 5},
+            {"min_length": 2, "max_length": 4, "unit": "words"},
+            {"max_length": 0, "unit": "words"},
+        )
+        outputs = (
+            "",
+            "x",
+            "hello",
+            "hello world",
+            "one two three four five",
+            "x" * 25,
+        )
+        for spec in specs:
+            for output in outputs:
+                sized = score_case(
+                    _case({"type": "length", **spec}), output
+                )
+                negated = score_case(
+                    _case({"type": "not_length", **spec}), output
+                )
+                self.assertEqual(negated[0], not sized[0], (spec, output))
+                self.assertEqual(
+                    negated[2], 1.0 if negated[0] else 0.0, (spec, output)
+                )
+
+    def test_agrees_with_json_path_not_length_on_string(self):
+        # The same length scored the same way: not_length on the
+        # bare string agrees with json_path_not_length on that
+        # string at a path.
+        import json
+
+        for output in ("hi", "hello", "hello world, again"):
+            bare = score_case(
+                _case(
+                    {"type": "not_length", "min_length": 5, "max_length": 10}
+                ),
+                output,
+            )
+            at_path = score_case(
+                _case(
+                    {
+                        "type": "json_path_not_length",
+                        "path": "$.message",
+                        "min": 5,
+                        "max": 10,
+                    }
+                ),
+                json.dumps({"message": output}),
+            )
+            self.assertEqual(bare[0], at_path[0], output)
+            self.assertEqual(bare[2], at_path[2], output)
+
+    def test_flows_through_suite_json(self):
+        suite = Suite.from_dict(
+            {
+                "name": "not-length-demo",
+                "cases": [
+                    {
+                        "id": "not-mid-length",
+                        "prompt": "Answer briefly or at length.",
+                        "scorer": {
+                            "type": "not_length",
+                            "min_length": 10,
+                            "max_length": 20,
+                        },
+                    }
+                ],
+            }
+        )
+        report = run_suite(suite, lambda prompt: "short")
+        self.assertEqual(report.passed, 1)
+        self.assertEqual(report.results[0].score, 1.0)
+
+
 class TestRangeScorer(unittest.TestCase):
     def test_inside_range_passes(self):
         ok, detail, score = score_case(

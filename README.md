@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and two scorers: exact match, not-exact match, substring, contains-all,
+- One hundred and three scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
@@ -26,7 +26,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   length, JSON-path sentence length variance, JSON-path average
   word length, JSON-path word length variance, JSON-path readability, JSON-path syllable count, JSON-path type-token ratio, JSON-path hapax ratio, JSON-path stopword ratio, JSON-path
   content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path not-keyword-order, JSON-path contains-all, JSON-path not-contains-all, JSON-path contains-any, JSON-path not-contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON not-subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
-  length range,
+  length range, not-length range,
   numeric range, numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
   deterministic built-in stub judge by default; bring your own LLM
@@ -201,17 +201,18 @@ detail; the run continues with the remaining cases.
 | `one_of` | `{"values": ["yes", "no", "maybe"]}` | the output equals one of the listed values (surrounding whitespace ignored; optional `"ignore_case": true`) |
 | `not_one_of` | `{"values": ["failed", "error"]}` | the output equals none of the listed values (surrounding whitespace ignored; empty list passes; optional `"ignore_case": true`) |
 | `length` | `{"min_length": 10, "max_length": 100}` | the output's length falls in the range (at least one bound required; optional `"unit": "words"` for word count instead of characters) |
+| `not_length` | `{"min_length": 10, "max_length": 100}` | the output's length falls outside the range (below `min_length` or above `max_length`; at least one bound required; all-or-nothing; optional `"unit": "words"` for word count instead of characters) |
 | `range` | `{"min": 0, "max": 100}` | the first number in the output falls in the range (at least one bound required; optional `"tolerance"` widens the accepted band) |
 | `numeric` | `{"expected": 3.333, "tolerance": 0.001}` | the first number in the output is within tolerance of expected |
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and two with an example spec and a one-line
+prints all one hundred and three with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (102):
+# Scorers (103):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -276,6 +277,7 @@ python -m agent_evals.cli --list-scorers
 #   not_contains_any                    {"type": "not_contains_any", "substrings": ["hello", "hi"]}  none of the listed substrings appears in the output
 #   not_keyword_order                   {"type": "not_keyword_order", "keywords": ["step", "verify", "done"]}  the output does not contain the keywords in the given order
 #   not_count                           {"type": "not_count", "substring": "step", "min": 2, "max": 3}  output contains the substring a number of times outside the bounded range
+#   not_length                          {"type": "not_length", "min_length": 10, "max_length": 100}  the output's length falls outside the range
 #   not_regex_count                     {"type": "not_regex_count", "pattern": "\\d+", "min": 2, "max": 3}  the regex matches a number of times outside the bounded range
 #   judge                               {"type": "judge", "judge": "stub", "rubric": {"criteria": [{"name": "mentions hello", "must_mention": ["hello"]}]}}  a judge scores the output against a rubric
 ```
@@ -2977,6 +2979,34 @@ outside earns nothing. A bound that is not a non-negative integer,
 `min_length` above `max_length`, or a `unit` other than
 `"characters"` or `"words"` is a scorer error.
 
+The `not_length` scorer is the outside-the-bounds counterpart of
+`length`: where that scorer checks that the output is a certain
+size, this one checks that it is not — an answer that must come
+in either terse or thorough rather than mid-length, a summary
+that must not settle into a set size band, a reply that must
+fall under or over a length range rather than inside it. It
+passes when the output's length falls below `min_length` or
+above `max_length`; at least one bound is required, and a
+missing bound is unbounded on that side, so
+`{"min_length": 10}` passes only below ten and
+`{"max_length": 100}` passes only above a hundred. Length is
+measured the same way `length` measures it: in characters by
+default (the stripped output, like the other string scorers)
+or in words with `"unit": "words"` (whitespace-split word
+count), so surrounding whitespace never counts. A
+`min_length` of 0 always fails, because `length` passes it for
+every output: no length can fall below zero. The score is
+all-or-nothing, complementing `length`: 1.0 when the length
+falls outside the band, 0.0 when it falls inside, where
+`length` gives partial credit on the approach to the band. A
+bound that is not a non-negative integer, `min_length` above
+`max_length`, neither bound given, or a `unit` other than
+`"characters"` or `"words"` is a scorer error. The pass
+verdict negates `length` on the same bounds and unit, and the
+same length scored the same way agrees with
+`json_path_not_length` on that string at a path — both
+consistency checks are pinned in the tests.
+
 The `range` scorer is the numeric mirror of `length`: it passes
 when the first number in the output falls in `[min, max]` — a score
 that has to land between 0 and 100, a temperature that has to stay
@@ -5516,12 +5546,27 @@ make demo    # run both example suites through the CLI
   negation consistency checks against `json_path_length`
   pinned in tests.~~
   (done in v1.36.0)
-- `not_length` scorer: the outside-the-bounds counterpart of
+- ~~`not_length` scorer: the outside-the-bounds counterpart of
   `length` on the bare output — it checks that the output
-  length in characters falls outside the bounded range (below
+  length (characters by default, words with `"unit": "words"`,
+  like `length`) falls outside the bounded range (below
   `min_length` or above `max_length`), all-or-nothing scoring
   complementing `length` (where that scorer gives partial
   credit inside the approach to the band), a non-integer or
-  negative bound, `min_length` above `max_length`, or neither
-  bound given rejected as a scorer error, and negation
-  consistency checks against `length` pinned in tests.
+  negative bound, `min_length` above `max_length`, neither
+  bound given, or an unknown `unit` rejected as a scorer
+  error, and negation consistency checks against `length`
+  pinned in tests.~~
+  (done in v1.37.0)
+- `not_range` scorer: the outside-the-bounds counterpart of
+  `range` on the bare output — it checks that the first number
+  in the output falls outside the bounded range (below `min`
+  or above `max`, with the same optional `tolerance` widening
+  the band), all-or-nothing scoring complementing `range`
+  (where that scorer gives partial credit inside the approach
+  to the band), an output with no number failing with 0.0
+  rather than passing, a non-numeric bound, `min` above
+  `max`, neither bound given, or a non-numeric, negative,
+  NaN, or infinite `tolerance` rejected as a scorer error,
+  and negation consistency checks against `range` pinned in
+  tests.

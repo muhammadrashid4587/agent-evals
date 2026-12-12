@@ -31,6 +31,7 @@ Design
       {"type": "not_regex_all", "patterns": ["^\\d+$", "yes|no"]}
       {"type": "not_regex_any", "patterns": ["^\\d+$", "yes|no"]}
       {"type": "length", "min_length": 10, "max_length": 100}
+      {"type": "not_length", "min_length": 10, "max_length": 100}
 
 * The ``exact`` and ``not_exact`` scorers and the string
   scorers (``contains``,
@@ -1334,6 +1335,80 @@ def score_length(
         f"(score {score:.2f})",
         score,
     )
+
+
+def score_not_length(
+    output: str,
+    min_length: Optional[int] = None,
+    max_length: Optional[int] = None,
+    unit: str = "characters",
+) -> tuple:
+    """Pass when the output's length falls outside
+    ``[min_length, max_length]``.
+
+    The outside-the-bounds counterpart of ``score_length``: where
+    that scorer checks that the output is a certain size, this
+    one checks that it is not — an answer that must come in
+    either terse or thorough rather than mid-length, a summary
+    that must not settle into a set size band, a reply that must
+    fall under or over a length range rather than inside it.
+    Length is measured the same way ``length`` measures it: in
+    characters by default (``len`` of the stripped output, like
+    the other string scorers) or in words with ``unit="words"``
+    (whitespace-split word count), so surrounding whitespace
+    never counts. At least one bound is required, and a missing
+    bound is unbounded on that side, so ``{"min_length": 10}``
+    passes only below ten and ``{"max_length": 100}`` passes
+    only above a hundred. A ``min_length`` of 0 always fails,
+    because ``length`` passes it for every output: no length
+    can fall below zero. The score is all-or-nothing,
+    complementing ``length``: 1.0 when the length falls outside
+    the band, 0.0 when it falls inside, where ``length`` gives
+    partial credit on the approach to the band. A bound that is
+    not a non-negative integer, ``min_length`` above
+    ``max_length``, neither bound given, or a ``unit`` other
+    than ``"characters"`` or ``"words"`` is a scorer error. The
+    pass verdict negates ``length`` on the same bounds and
+    unit — that consistency check is pinned in the tests.
+    """
+    if unit not in ("characters", "words"):
+        raise ValueError(
+            "not_length scorer requires 'unit' to be 'characters' "
+            "or 'words'"
+        )
+    if min_length is None and max_length is None:
+        raise ValueError(
+            "not_length scorer requires at least one of "
+            "'min_length' or 'max_length'"
+        )
+    if (
+        min_length is not None
+        and max_length is not None
+        and min_length > max_length
+    ):
+        raise ValueError(
+            "not_length scorer requires 'min_length' <= 'max_length'"
+        )
+    stripped = output.strip()
+    if unit == "words":
+        n = len(stripped.split())
+    else:
+        n = len(stripped)
+    if min_length is not None and n < min_length:
+        return (
+            True,
+            f"length {n} {unit} below minimum {min_length}",
+            1.0,
+        )
+    if max_length is not None and n > max_length:
+        return (
+            True,
+            f"length {n} {unit} above maximum {max_length}",
+            1.0,
+        )
+    lo = f"min {min_length}" if min_length is not None else "no minimum"
+    hi = f"max {max_length}" if max_length is not None else "no maximum"
+    return False, f"length {n} {unit} within [{lo}, {hi}]", 0.0
 
 
 def _as_range_bound(spec: dict, key: str, kind: str) -> Optional[float]:
@@ -7456,6 +7531,8 @@ SCORER_TYPES = (
      "the output equals none of the listed values"),
     ("length", {"min_length": 10, "max_length": 100},
      "the output's length falls in the range"),
+    ("not_length", {"min_length": 10, "max_length": 100},
+     "the output's length falls outside the range"),
     ("range", {"min": 0, "max": 100},
      "the first number in the output falls in the range"),
     ("numeric", {"expected": 3.333, "tolerance": 0.001},
@@ -8895,6 +8972,13 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         )
     if kind == "length":
         return score_length(
+            output,
+            _as_length_bound(spec, "min_length", kind),
+            _as_length_bound(spec, "max_length", kind),
+            spec.get("unit", "characters"),
+        )
+    if kind == "not_length":
+        return score_not_length(
             output,
             _as_length_bound(spec, "min_length", kind),
             _as_length_bound(spec, "max_length", kind),
