@@ -7148,6 +7148,224 @@ class TestJsonPathCountScorer(unittest.TestCase):
             self.assertEqual(score, 1.0)
 
 
+
+class TestJsonPathNotCountScorer(unittest.TestCase):
+    def _score(self, spec, output):
+        return score_case(_case({"type": "json_path_not_count", **spec}), output)
+
+    def test_below_min_passes(self):
+        ok, detail, score = self._score(
+            {"path": "$.items", "min": 2, "max": 5}, '{"items": [1]}'
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.items", detail)
+        self.assertIn("below minimum", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_max_passes(self):
+        ok, detail, score = self._score(
+            {"path": "$.items", "min": 2, "max": 5},
+            '{"items": [1, 2, 3, 4, 5, 6]}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("above maximum", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_in_range_fails_all_or_nothing(self):
+        # Inside the band there is no partial credit, unlike
+        # json_path_count on the approach to the band.
+        for output in ('{"items": [1, 2]}', '{"items": [1, 2, 3]}',
+                       '{"items": [1, 2, 3, 4, 5]}'):
+            ok, detail, score = self._score(
+                {"path": "$.items", "min": 2, "max": 5}, output
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("item(s)", detail)
+            self.assertEqual(score, 0.0)
+
+    def test_object_key_count(self):
+        ok, _, _ = self._score(
+            {"path": "$.config", "min": 2, "max": 2},
+            '{"config": {"a": 1, "b": 2, "c": 3}}',
+        )
+        self.assertTrue(ok)
+        ok, _, score = self._score(
+            {"path": "$.config", "min": 3, "max": 3},
+            '{"config": {"a": 1, "b": 2, "c": 3}}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = self._score(
+            {"path": "results[0].tags", "min": 3},
+            '{"results": [{"tags": ["x", "y"]}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_empty_array_counts_zero(self):
+        ok, _, score = self._score(
+            {"path": "$.items", "min": 1}, '{"items": []}'
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_single_bound_floor(self):
+        # {"min": 2} passes only below two items.
+        self.assertTrue(self._score(
+            {"path": "$.items", "min": 2}, '{"items": [1]}')[0])
+        self.assertFalse(self._score(
+            {"path": "$.items", "min": 2}, '{"items": [1, 2, 3]}')[0])
+
+    def test_single_bound_ceiling(self):
+        # {"max": 1} passes only above one item.
+        self.assertTrue(self._score(
+            {"path": "$.items", "max": 1}, '{"items": [1, 2]}')[0])
+        self.assertFalse(self._score(
+            {"path": "$.items", "max": 1}, '{"items": [1]}')[0])
+
+    def test_min_zero_always_fails_on_countable_value(self):
+        # No count can fall below zero, so json_path_count with
+        # min 0 passes every countable value and this never does.
+        for output in ('{"items": []}', '{"items": [1]}'):
+            ok, _, score = self._score(
+                {"path": "$.items", "min": 0}, output
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0)
+
+    def test_max_zero_passes_any_item(self):
+        ok, _, _ = self._score(
+            {"path": "$.items", "max": 0}, '{"items": [1]}'
+        )
+        self.assertTrue(ok)
+        ok, _, _ = self._score(
+            {"path": "$.items", "max": 0}, '{"items": []}'
+        )
+        self.assertFalse(ok)
+
+    def test_min_equals_max_is_not_exact_count(self):
+        self.assertFalse(self._score(
+            {"path": "$.items", "min": 3, "max": 3},
+            '{"items": [1, 2, 3]}')[0])
+        self.assertTrue(self._score(
+            {"path": "$.items", "min": 3, "max": 3},
+            '{"items": [1, 2]}')[0])
+        self.assertTrue(self._score(
+            {"path": "$.items", "min": 3, "max": 3},
+            '{"items": [1, 2, 3, 4]}')[0])
+
+    def test_invalid_json_fails_not_passes(self):
+        # Not a bare negation: json_path_count also fails invalid
+        # JSON, and so does this.
+        ok, detail, score = self._score(
+            {"path": "$.items", "min": 2}, "{not json"
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails_not_passes(self):
+        ok, detail, score = self._score(
+            {"path": "$.missing", "min": 2}, '{"items": [1]}'
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_scalar_value_fails_not_passes(self):
+        for output in (
+            '{"items": "abc"}',
+            '{"items": 42}',
+            '{"items": true}',
+            '{"items": null}',
+        ):
+            ok, detail, score = self._score(
+                {"path": "$.items", "min": 2}, output
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("list or object", detail)
+            self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            self._score({"min": 2}, '{"items": [1]}')
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            self._score({"path": "$.a..b", "min": 2}, '{"a": {}}')
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            self._score({"path": "$.items"}, '{"items": [1]}')
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            self._score(
+                {"path": "$.items", "min": 5, "max": 2}, '{"items": [1]}'
+            )
+
+    def test_non_integer_bound_raises(self):
+        for bad in ("low", 2.5, True):
+            with self.assertRaises(ValueError):
+                self._score(
+                    {"path": "$.items", "min": bad}, '{"items": [1]}'
+                )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            self._score({"path": "$.items", "min": -1}, '{"items": [1]}')
+
+    def test_integral_float_bound_accepted(self):
+        ok, _, _ = self._score(
+            {"path": "$.items", "min": 2.0, "max": 5.0},
+            '{"items": [1]}',
+        )
+        self.assertTrue(ok)
+
+    def test_negates_json_path_count_on_countable_value(self):
+        # On a countable value the verdict is the exact negation
+        # of json_path_count on the same path and bounds.
+        for n in range(0, 8):
+            output = '{"items": %s}' % list(range(n))
+            plain = score_case(
+                _case({"type": "json_path_count", "path": "$.items",
+                       "min": 2, "max": 5}),
+                output,
+            )
+            negated = self._score(
+                {"path": "$.items", "min": 2, "max": 5}, output
+            )
+            self.assertEqual(negated[0], not plain[0], output)
+            self.assertEqual(negated[2], 1.0 if negated[0] else 0.0)
+
+    def test_agrees_with_not_count_on_the_same_count(self):
+        # The same count scored the same way: json_path_not_count
+        # on the JSON array and not_count on the bare output must
+        # give the same verdict.
+        counted = self._score(
+            {"path": "$.items", "min": 4, "max": 6}, '{"items": [1, 2]}'
+        )
+        plain = score_case(
+            _case({"type": "not_count", "substring": "x",
+                   "min": 4, "max": 6}),
+            "x x",
+        )
+        self.assertEqual(counted[0], plain[0])
+        self.assertEqual(counted[2], plain[2])
+
+    def test_list_and_dict_with_same_size_agree(self):
+        for output in (
+            '{"v": [1, 2, 3]}',
+            '{"v": {"a": 1, "b": 2, "c": 3}}',
+        ):
+            ok, _, score = self._score(
+                {"path": "$.v", "min": 3, "max": 3}, output
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0)
+
+
 class TestJsonPathLengthScorer(unittest.TestCase):
     def test_string_in_range_passes(self):
         ok, detail, score = score_case(

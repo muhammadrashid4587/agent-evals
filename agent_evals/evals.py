@@ -58,6 +58,8 @@ Design
       {"type": "json_path_not_exact", "path": "$.result.status",
        "expected": "failed"}
       {"type": "json_path_not_exists", "path": "$.result.error"}
+      {"type": "json_path_count", "path": "$.items", "min": 2, "max": 5}
+      {"type": "json_path_not_count", "path": "$.items", "min": 2, "max": 5}
       {"type": "json_subset", "expected": {"status": "ok", "total": 42}}
       {"type": "json_not_subset", "expected": {"status": "failed"}}
       {"type": "json_equals", "expected": {"status": "ok", "total": 42}}
@@ -3482,6 +3484,92 @@ def score_json_path_count(
             score,
         )
     return True, f"{path} has {n} item(s)", 1.0
+
+
+def score_json_path_not_count(
+    output: str,
+    path: str,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+) -> tuple:
+    """Pass when the number of items at ``path`` in the output JSON
+    falls outside ``[min, max]``.
+
+    The outside-the-bounds counterpart of ``score_json_path_count``:
+    where that scorer checks that the number of items at a path
+    falls in a range, this one checks that it does not — an agent
+    whose result list must not settle into a set size band, a
+    config object that must carry either very few keys or many, a
+    list that must come in under or over a size band rather than
+    inside it. The count is the array length for a list, or the
+    key count for an object, like ``json_path_count``, so a list
+    of three and a dict of three keys are both a count of 3. The
+    path is the same dotted language ``json_path`` uses (optional
+    ``$`` prefix, ``[n]`` array indices), so ``$.items`` and
+    ``result.tags`` both work. At least one bound is required, and
+    a missing bound is unbounded on that side, so ``{"min": 2}``
+    passes only below two items and ``{"max": 5}`` passes only
+    above five; bounds are non-negative integers, since a count
+    is a whole number. A ``min`` of 0 always fails on a countable
+    value, because ``json_path_count`` passes it for every count:
+    no count can fall below zero. An output that is not valid
+    JSON fails with a score of 0.0 rather than passing, a missing
+    key or index fails the same way, and a value at the path that
+    is not a list or an object — a string, a number, a bool,
+    null — fails too, because a scalar has no items to count; on
+    those inputs this is not a bare negation of
+    ``json_path_count``, which also fails them. The score is
+    all-or-nothing, complementing ``json_path_count`` on a
+    countable value: 1.0 when the count falls outside the band,
+    0.0 when it falls inside, where ``json_path_count`` gives
+    partial credit on the approach to the band. A missing
+    ``path``, a malformed path, a non-integer or negative bound,
+    ``min`` above ``max``, or neither bound given is a scorer
+    error. On a countable value the pass verdict negates
+    ``json_path_count`` on the same path and bounds, and the same
+    count scored the same way agrees with ``not_count`` on the
+    bare output — those consistency checks are pinned in the
+    tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "json_path_not_count scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "json_path_not_count scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, (list, dict)):
+        return (
+            False,
+            f"expected {path} to be a list or object, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    n = len(extracted)
+    if minimum is not None and n < minimum:
+        return (
+            True,
+            f"{path} has {n} item(s), below minimum {minimum}",
+            1.0,
+        )
+    if maximum is not None and n > maximum:
+        return (
+            True,
+            f"{path} has {n} item(s), above maximum {maximum}",
+            1.0,
+        )
+    return False, f"{path} has {n} item(s)", 0.0
 
 
 def score_json_path_length(
@@ -7162,6 +7250,8 @@ SCORER_TYPES = (
      "the number at the JSON path falls in a bounded range"),
     ("json_path_count", {"path": "$.items", "min": 2, "max": 5},
      "the number of items at the JSON path falls in a bounded range"),
+    ("json_path_not_count", {"path": "$.items", "min": 2, "max": 5},
+     "the number of items at the JSON path falls outside the bounded range"),
     ("json_path_length", {"path": "$.message", "min": 5, "max": 50},
      "the length of the value at the JSON path falls in a bounded range"),
     ("json_path_exists", {"path": "$.result.id"},
@@ -7860,6 +7950,27 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_json_path_count(
+            output,
+            str(spec["path"]),
+            minimum,
+            maximum,
+        )
+    if kind == "json_path_not_count":
+        if "path" not in spec:
+            raise ValueError("json_path_not_count scorer requires a 'path'")
+        minimum = _as_length_bound(spec, "min", kind)
+        maximum = _as_length_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "json_path_not_count scorer requires at least one of "
+                "'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "json_path_not_count scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_json_path_not_count(
             output,
             str(spec["path"]),
             minimum,
