@@ -25,6 +25,8 @@ Design
       {"type": "not_ends_with", "suffix": "etc."}
       {"type": "one_of", "values": ["yes", "no", "maybe"]}
       {"type": "not_one_of", "values": ["failed", "error"]}
+      {"type": "regex_count", "pattern": "\\d+", "min": 2, "max": 3}
+      {"type": "not_regex_count", "pattern": "\\d+", "min": 2, "max": 3}
       {"type": "not_regex", "patterns": ["error", "fail"]}
       {"type": "not_regex_all", "patterns": ["^\\d+$", "yes|no"]}
       {"type": "not_regex_any", "patterns": ["^\\d+$", "yes|no"]}
@@ -38,7 +40,8 @@ Design
   ``starts_with``, ``not_starts_with``, ``ends_with``,
   ``not_ends_with``, ``one_of``, ``not_one_of``), and the
   ``fuzzy``, ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``,
-  ``regex``, ``regex_count``, ``regex_any``, ``regex_all``,
+  ``regex``, ``regex_count``, ``not_regex_count``, ``regex_any``,
+  ``regex_all``,
   ``not_regex``, ``not_regex_all``, ``not_regex_any``, and
   ``contains_regex`` scorers, also accept an optional
   ``"ignore_case": true``: the expected strings and the output are
@@ -1516,6 +1519,55 @@ def score_regex_count(
             score,
         )
     return True, f"pattern {pattern!r} matched {n} time(s)", 1.0
+
+
+def score_not_regex_count(
+    output: str,
+    pattern: str,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when a regex matches a number of times outside the bounds.
+
+    The outside-the-bounds counterpart of ``score_regex_count``:
+    where that scorer checks that the pattern matches at least
+    ``min`` times and at most ``max`` times, this one checks
+    that it does not — an answer that must not cite a set
+    number of dates, a reply that either barely numbers its
+    items or numbers far too many, a summary that must come in
+    under or over a match-count band rather than inside it. It
+    delegates to ``regex_count`` and negates the verdict, so
+    matches are counted non-overlapping (``re.finditer``
+    advances past each match, so ``"aa"`` matches once in
+    ``"aaa"``, not twice), a pattern with capturing groups
+    still counts matches, not groups, and an empty pattern
+    matches at every position, like ``regex_count``. A missing
+    bound is unbounded on that side, so ``{"min": 2}`` passes
+    only below two matches and ``{"max": 1}`` passes only
+    above one. A ``min`` of 0 always fails, because
+    ``regex_count`` passes it for every output: no match count
+    can fall below zero. The score is all-or-nothing,
+    complementing ``regex_count``: 1.0 when the match count
+    falls outside the band, 0.0 when it falls inside, where
+    ``regex_count`` gives partial credit on the approach to
+    the band. The ``pattern`` must be a string and a valid
+    regex — a non-string pattern or an invalid regex is a
+    scorer error, like ``regex_count``. With ``ignore_case``,
+    the match is case-insensitive (``re.IGNORECASE``), like
+    ``regex_count``; the detail still names the pattern as
+    written in the spec. A non-integer or negative bound,
+    ``min`` above ``max``, neither bound given, or a
+    non-boolean ``ignore_case`` is a scorer error. The pass
+    verdict negates ``regex_count`` on the same pattern and
+    bounds — that consistency check is pinned in the tests.
+    """
+    in_band, detail, _ = score_regex_count(
+        output, pattern, minimum, maximum, ignore_case
+    )
+    if in_band:
+        return False, detail, 0.0
+    return True, detail, 1.0
 
 
 def score_regex_any(
@@ -7056,6 +7108,8 @@ SCORER_TYPES = (
      "the regex matches anywhere in the output"),
     ("regex_count", {"pattern": r"\d+", "min": 2, "max": 3},
      "the regex matches a bounded number of times"),
+    ("not_regex_count", {"pattern": r"\d+", "min": 2, "max": 3},
+     "the regex matches a number of times outside the bounded range"),
     ("regex_any", {"patterns": [r"^\d+$", "yes|no"]},
      "at least one of the listed regexes matches anywhere in the output"),
     ("regex_all", {"patterns": [r"^\d+$", "yes|no"]},
@@ -7264,14 +7318,14 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``contains_any``, ``keyword_order``, ``not_keyword_order``, ``not_contains``, ``not_contains_all``, ``not_contains_any``, ``count``, ``not_count``, ``starts_with``, ``not_starts_with``,
     ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``not_exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
-    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_not_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
+    ``contains_regex``, ``regex_count``, ``not_regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_not_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
     ``"ignore_case": true`` in the spec:
     both the expected strings and the output are case-folded before
     comparing (``regex``, ``contains_regex``, ``regex_count``,
-    ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, and ``not_regex_any`` match with
+    ``not_regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, and ``not_regex_any`` match with
     ``re.IGNORECASE``), so
     ``"Hello"`` matches ``"hello"``; scores and partial credit are
     unchanged, and a non-boolean value is a scorer error."""
@@ -7443,6 +7497,33 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_regex_count(
+            output,
+            pattern,
+            minimum,
+            maximum,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_regex_count":
+        if "pattern" not in spec:
+            raise ValueError("not_regex_count scorer requires a 'pattern' value")
+        pattern = spec["pattern"]
+        if not isinstance(pattern, str):
+            raise ValueError(
+                "not_regex_count scorer requires a string 'pattern', "
+                f"got {type(pattern).__name__}"
+            )
+        minimum = _as_length_bound(spec, "min", kind)
+        maximum = _as_length_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_regex_count scorer requires at least one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_regex_count scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_regex_count(
             output,
             pattern,
             minimum,

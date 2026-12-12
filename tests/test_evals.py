@@ -1701,6 +1701,337 @@ class TestRegexCountScorer(unittest.TestCase):
             )
 
 
+
+class TestNotRegexCountScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_regex_count",
+                    "pattern": r"\d+",
+                    "min": 2,
+                    "max": 3,
+                }
+            ),
+            "only 1 here",
+        )
+        self.assertTrue(ok)
+        self.assertIn(r"pattern '\\d+' matched 1 time(s), below minimum 2", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_regex_count",
+                    "pattern": r"\d+",
+                    "min": 2,
+                    "max": 3,
+                }
+            ),
+            "1 2 3 4",
+        )
+        self.assertTrue(ok)
+        self.assertIn(r"pattern '\\d+' matched 4 time(s), above maximum 3", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails_with_zero(self):
+        # All-or-nothing: inside the band scores 0.0 however
+        # close to an edge the match count sits.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_regex_count",
+                    "pattern": r"\d+",
+                    "min": 2,
+                    "max": 3,
+                }
+            ),
+            "item 1, item 2",
+        )
+        self.assertFalse(ok)
+        self.assertIn(r"pattern '\\d+' matched 2 time(s)", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        for output in ("x x", "x x x"):
+            ok, _, score = score_case(
+                _case(
+                    {"type": "not_regex_count", "pattern": r"x", "min": 2, "max": 3}
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_min_only_passes_only_below(self):
+        ok, _, score = score_case(
+            _case({"type": "not_regex_count", "pattern": r"\d+", "min": 3}),
+            "1 2",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_regex_count", "pattern": r"\d+", "min": 3}),
+            "1 2 3 4 5",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only_passes_only_above(self):
+        ok, _, score = score_case(
+            _case({"type": "not_regex_count", "pattern": r"\bTODO\b", "max": 1}),
+            "TODO: fix this, TODO: and that",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_regex_count", "pattern": r"\bTODO\b", "max": 1}),
+            "TODO: fix this",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_zero_matches(self):
+        ok, _, score = score_case(
+            _case({"type": "not_regex_count", "pattern": r"\d+", "min": 2}),
+            "nothing here",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_regex_count", "pattern": r"\d+", "max": 1}),
+            "nothing here",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_always_fails(self):
+        # regex_count passes min 0 for every output, so its
+        # negation fails every output: no match count falls
+        # below zero.
+        for output in ("clean output", "x", "x x x"):
+            ok, _, score = score_case(
+                _case({"type": "not_regex_count", "pattern": r"x", "min": 0}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_zero_passes_on_any_match(self):
+        ok, _, score = score_case(
+            _case({"type": "not_regex_count", "pattern": r"x", "max": 0}),
+            "one x here",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_regex_count", "pattern": r"x", "max": 0}),
+            "clean output",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_all_or_nothing_unlike_regex_count_partial_credit(self):
+        # Just below the band scores 1.0 here where regex_count
+        # gives partial credit for the approach (1 of a 2
+        # minimum).
+        ok, _, score = score_case(
+            _case({"type": "not_regex_count", "pattern": r"\d+", "min": 2}),
+            "only 1 here",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        partial_ok, _, partial_score = score_case(
+            _case({"type": "regex_count", "pattern": r"\d+", "min": 2}),
+            "only 1 here",
+        )
+        self.assertFalse(partial_ok)
+        self.assertAlmostEqual(partial_score, 0.5)
+
+    def test_non_overlapping_matches(self):
+        # "aaa" matches "aa" once non-overlapping, not twice,
+        # so it falls below a minimum of 2 and passes here.
+        ok, _, score = score_case(
+            _case({"type": "not_regex_count", "pattern": "aa", "min": 2}),
+            "aaa",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_capturing_groups_count_matches_not_groups(self):
+        # "(ab)+" matches "abab" once and "ab" once: 2 matches,
+        # inside a 2-to-2 band, so it fails here.
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_regex_count", "pattern": r"(ab)+", "min": 2, "max": 2}
+            ),
+            "abab ab",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_pattern_matches_everywhere(self):
+        # An empty pattern matches at every position, like
+        # regex_count: 4 matches in "abc", above a maximum of 3.
+        ok, detail, score = score_case(
+            _case({"type": "not_regex_count", "pattern": "", "max": 3}),
+            "abc",
+        )
+        self.assertTrue(ok)
+        self.assertIn("matched 4 time(s), above maximum 3", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_regex_count",
+                    "pattern": r"Step",
+                    "min": 2,
+                    "max": 3,
+                    "ignore_case": True,
+                }
+            ),
+            "STEP one, step two",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_regex_count",
+                    "pattern": r"Step",
+                    "min": 2,
+                    "ignore_case": True,
+                }
+            ),
+            "STEP one only",
+        )
+        self.assertTrue(ok)
+        self.assertIn("'Step'", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_case_sensitive_by_default(self):
+        ok, _, score = score_case(
+            _case({"type": "not_regex_count", "pattern": r"Step", "min": 2}),
+            "STEP one, step two",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_pattern_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_regex_count", "min": 1}), "hello")
+
+    def test_non_string_pattern_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_regex_count", "pattern": 42, "min": 1}),
+                "hello",
+            )
+
+    def test_invalid_regex_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_regex_count", "pattern": r"([", "min": 1}),
+                "hello",
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_regex_count", "pattern": r"x"}), "x x"
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_regex_count", "pattern": r"x", "min": 3, "max": 1}
+                ),
+                "x x",
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_regex_count", "pattern": r"x", "min": -1}),
+                "x",
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_regex_count", "pattern": r"x", "max": -1}),
+                "x",
+            )
+
+    def test_non_integer_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_regex_count", "pattern": r"x", "min": 1.5}),
+                "x",
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_regex_count", "pattern": r"x", "max": "2"}),
+                "x",
+            )
+
+    def test_boolean_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_regex_count", "pattern": r"x", "min": True}),
+                "x",
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_regex_count",
+                        "pattern": r"x",
+                        "min": 1,
+                        "ignore_case": "yes",
+                    }
+                ),
+                "x",
+            )
+
+    def test_negates_regex_count(self):
+        # The pass verdict negates regex_count on the same
+        # pattern and bounds, and the score is all-or-nothing.
+        specs = (
+            {"pattern": r"\d+", "min": 2, "max": 3},
+            {"pattern": r"x", "min": 1},
+            {"pattern": r"x", "max": 1},
+            {"pattern": r"x", "min": 0},
+            {"pattern": r"x", "max": 0},
+            {"pattern": "aa", "min": 2, "max": 2},
+            {"pattern": r"(ab)+", "min": 2},
+        )
+        outputs = (
+            "nothing here",
+            "x",
+            "x x",
+            "1 2 3 4",
+            "aaa",
+            "abab ab",
+        )
+        for spec in specs:
+            for output in outputs:
+                counted = score_case(
+                    _case({"type": "regex_count", **spec}), output
+                )
+                negated = score_case(
+                    _case({"type": "not_regex_count", **spec}), output
+                )
+                self.assertEqual(negated[0], not counted[0], (spec, output))
+                self.assertEqual(
+                    negated[2], 1.0 if negated[0] else 0.0, (spec, output)
+                )
+
+
 class TestRegexAnyScorer(unittest.TestCase):
     def test_first_pattern_matches(self):
         ok, detail, score = score_case(
