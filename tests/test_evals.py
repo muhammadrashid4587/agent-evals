@@ -1239,6 +1239,288 @@ class TestCountScorer(unittest.TestCase):
             )
 
 
+
+class TestNotCountScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_count", "substring": "step", "min": 2, "max": 3}
+            ),
+            "one step only",
+        )
+        self.assertTrue(ok)
+        self.assertIn("found 'step' 1 time(s), below minimum 2", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_count", "substring": "step", "min": 2, "max": 3}
+            ),
+            "step step step step",
+        )
+        self.assertTrue(ok)
+        self.assertIn("found 'step' 4 time(s), above maximum 3", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails_with_zero(self):
+        # All-or-nothing: inside the band scores 0.0 however
+        # close to an edge the count sits.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_count", "substring": "step", "min": 2, "max": 3}
+            ),
+            "step one, step two",
+        )
+        self.assertFalse(ok)
+        self.assertIn("found 'step' 2 time(s)", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        for output in ("x x", "x x x"):
+            ok, _, score = score_case(
+                _case(
+                    {"type": "not_count", "substring": "x", "min": 2, "max": 3}
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_min_only_passes_only_below(self):
+        ok, _, score = score_case(
+            _case({"type": "not_count", "substring": "item", "min": 3}),
+            "item item",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_count", "substring": "item", "min": 3}),
+            "item item item item item",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only_passes_only_above(self):
+        ok, _, score = score_case(
+            _case({"type": "not_count", "substring": "sorry", "max": 1}),
+            "sorry, sorry about that",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_count", "substring": "sorry", "max": 1}),
+            "sorry about that",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_zero_occurrences(self):
+        ok, _, score = score_case(
+            _case({"type": "not_count", "substring": "step", "min": 2}),
+            "nothing here",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_count", "substring": "step", "max": 1}),
+            "nothing here",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_always_fails(self):
+        # count passes min 0 for every output, so its negation
+        # fails every output: no count falls below zero.
+        for output in ("clean output", "x", "x x x"):
+            ok, _, score = score_case(
+                _case({"type": "not_count", "substring": "x", "min": 0}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_zero_passes_on_any_occurrence(self):
+        ok, _, score = score_case(
+            _case({"type": "not_count", "substring": "x", "max": 0}),
+            "one x here",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_count", "substring": "x", "max": 0}),
+            "clean output",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_all_or_nothing_unlike_count_partial_credit(self):
+        # Just below the band scores 1.0 here where count gives
+        # partial credit for the approach (1 of a 2 minimum).
+        ok, _, score = score_case(
+            _case({"type": "not_count", "substring": "step", "min": 2}),
+            "one step only",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        partial_ok, _, partial_score = score_case(
+            _case({"type": "count", "substring": "step", "min": 2}),
+            "one step only",
+        )
+        self.assertFalse(partial_ok)
+        self.assertAlmostEqual(partial_score, 0.5)
+
+    def test_non_overlapping_count(self):
+        # "aaa" contains "aa" once non-overlapping, not twice,
+        # so it falls below a minimum of 2 and passes here.
+        ok, _, score = score_case(
+            _case({"type": "not_count", "substring": "aa", "min": 2}),
+            "aaa",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_count",
+                    "substring": "Step",
+                    "min": 2,
+                    "max": 3,
+                    "ignore_case": True,
+                }
+            ),
+            "STEP one, step two",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_count",
+                    "substring": "Step",
+                    "min": 2,
+                    "ignore_case": True,
+                }
+            ),
+            "STEP one only",
+        )
+        self.assertTrue(ok)
+        self.assertIn("'Step'", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_case_sensitive_by_default(self):
+        ok, _, score = score_case(
+            _case({"type": "not_count", "substring": "Step", "min": 2}),
+            "STEP one, step two",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_substring_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_count", "min": 1}), "hello")
+
+    def test_empty_substring_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_count", "substring": "", "min": 1}),
+                "hello",
+            )
+
+    def test_non_string_substring_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_count", "substring": 42, "min": 1}),
+                "hello",
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_count", "substring": "x"}), "x x")
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_count", "substring": "x", "min": 3, "max": 1}
+                ),
+                "x x",
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_count", "substring": "x", "min": -1}), "x"
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_count", "substring": "x", "max": -1}), "x"
+            )
+
+    def test_non_integer_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_count", "substring": "x", "min": 1.5}), "x"
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_count", "substring": "x", "max": "2"}), "x"
+            )
+
+    def test_boolean_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_count", "substring": "x", "min": True}),
+                "x",
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_count",
+                        "substring": "x",
+                        "min": 1,
+                        "ignore_case": "yes",
+                    }
+                ),
+                "x",
+            )
+
+    def test_negates_count(self):
+        # The pass verdict negates count on the same substring
+        # and bounds, and the score is all-or-nothing.
+        specs = (
+            {"substring": "step", "min": 2, "max": 3},
+            {"substring": "x", "min": 1},
+            {"substring": "x", "max": 1},
+            {"substring": "x", "min": 0},
+            {"substring": "x", "max": 0},
+            {"substring": "aa", "min": 2, "max": 2},
+        )
+        outputs = (
+            "nothing here",
+            "x",
+            "x x",
+            "step step step step",
+            "aaa",
+        )
+        for spec in specs:
+            for output in outputs:
+                counted = score_case(
+                    _case({"type": "count", **spec}), output
+                )
+                negated = score_case(
+                    _case({"type": "not_count", **spec}), output
+                )
+                self.assertEqual(negated[0], not counted[0], (spec, output))
+                self.assertEqual(
+                    negated[2], 1.0 if negated[0] else 0.0, (spec, output)
+                )
+
 class TestRegexCountScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         ok, detail, score = score_case(

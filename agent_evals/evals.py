@@ -17,6 +17,8 @@ Design
       {"type": "not_contains_all", "substrings": ["hello", "world"]}
       {"type": "not_contains_any", "substrings": ["hello", "hi"]}
       {"type": "not_keyword_order", "keywords": ["step", "verify", "done"]}
+      {"type": "count", "substring": "step", "min": 2, "max": 3}
+      {"type": "not_count", "substring": "step", "min": 2, "max": 3}
       {"type": "starts_with", "prefix": "The answer is"}
       {"type": "not_starts_with", "prefix": "Sorry"}
       {"type": "ends_with", "suffix": "is 42"}
@@ -32,6 +34,7 @@ Design
   scorers (``contains``,
   ``contains_all``, ``contains_any``, ``not_contains``,
   ``not_contains_all``, ``not_contains_any``, ``not_keyword_order``,
+  ``count``, ``not_count``,
   ``starts_with``, ``not_starts_with``, ``ends_with``,
   ``not_ends_with``, ``one_of``, ``not_one_of``), and the
   ``fuzzy``, ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``,
@@ -923,6 +926,50 @@ def score_count(
             score,
         )
     return True, f"found {substring!r} {n} time(s)", 1.0
+
+
+def score_not_count(
+    output: str,
+    substring: str,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the substring occurs outside the bounded range.
+
+    The outside-the-bounds counterpart of ``score_count``: where
+    that scorer checks that the output contains the substring at
+    least ``min`` times and at most ``max`` times, this one
+    checks that it does not — an answer that must not settle
+    into repeating a term a set number of times, a reply that
+    either barely mentions a phrase or leans on it heavily, a
+    list that must come in under or over a size band rather
+    than inside it. It delegates to ``count`` and negates the
+    verdict, so occurrences are counted non-overlapping
+    (``str.count``), like ``count`` — ``"aaa"`` contains
+    ``"aa"`` once, not twice — and a missing bound is unbounded
+    on that side, so ``{"min": 2}`` passes only below two
+    occurrences and ``{"max": 1}`` passes only above one. A
+    ``min`` of 0 always fails, because ``count`` passes it for
+    every output: no count can fall below zero. The score is
+    all-or-nothing, complementing ``count``: 1.0 when the count
+    falls outside the band, 0.0 when it falls inside, where
+    ``count`` gives partial credit on the approach to the band.
+    With ``ignore_case``, the comparison is case-insensitive,
+    like ``count``; the detail still names the substring as
+    written in the spec. A missing or empty ``substring``, a
+    non-string one, a non-integer or negative bound, ``min``
+    above ``max``, neither bound given, or a non-boolean
+    ``ignore_case`` is a scorer error. The pass verdict negates
+    ``count`` on the same substring and bounds — that
+    consistency check is pinned in the tests.
+    """
+    in_band, detail, _ = score_count(
+        output, substring, minimum, maximum, ignore_case
+    )
+    if in_band:
+        return False, detail, 0.0
+    return True, detail, 1.0
 
 
 def score_starts_with(
@@ -7003,6 +7050,8 @@ SCORER_TYPES = (
      "none of the listed substrings appears in the output"),
     ("count", {"substring": "step", "min": 2, "max": 3},
      "output contains the substring a bounded number of times"),
+    ("not_count", {"substring": "step", "min": 2, "max": 3},
+     "output contains the substring a number of times outside the bounded range"),
     ("regex", {"pattern": r"^\d+$"},
      "the regex matches anywhere in the output"),
     ("regex_count", {"pattern": r"\d+", "min": 2, "max": 3},
@@ -7212,7 +7261,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_not_starts_with``, ``score_ends_with``, ``score_not_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_not_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
-    ``contains_any``, ``keyword_order``, ``not_keyword_order``, ``not_contains``, ``not_contains_all``, ``not_contains_any``, ``count``, ``starts_with``, ``not_starts_with``,
+    ``contains_any``, ``keyword_order``, ``not_keyword_order``, ``not_contains``, ``not_contains_all``, ``not_contains_any``, ``count``, ``not_count``, ``starts_with``, ``not_starts_with``,
     ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``not_exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
     ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_not_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
@@ -7327,6 +7376,32 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_count(
+            output,
+            substring,
+            minimum,
+            maximum,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_count":
+        if "substring" not in spec:
+            raise ValueError("not_count scorer requires a 'substring' value")
+        substring = spec["substring"]
+        if not isinstance(substring, str) or not substring:
+            raise ValueError(
+                "not_count scorer requires a non-empty 'substring' string"
+            )
+        minimum = _as_length_bound(spec, "min", kind)
+        maximum = _as_length_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_count scorer requires at least one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_count scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_count(
             output,
             substring,
             minimum,
