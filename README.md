@@ -15,8 +15,8 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Ninety-three scorers: exact match, not-exact match, substring, contains-all,
-  contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, regex-count,
+- Ninety-five scorers: exact match, not-exact match, substring, contains-all,
+  contains-any, keyword order, not-contains, not-contains-all, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path count, JSON-path length, JSON-path existence, JSON-path not-existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
@@ -109,6 +109,7 @@ detail; the run continues with the remaining cases.
 | `contains_any` | `{"substrings": ["hello", "hi"]}` | output contains at least one listed substring (empty list fails; optional `"ignore_case": true`) |
 | `keyword_order` | `{"keywords": ["step", "verify", "done"]}` | output contains the keywords in the given order (empty list passes; optional `"ignore_case": true`) |
 | `not_contains` | `{"substrings": ["as an AI", "sorry"]}` | output contains none of the listed substrings (empty list passes; optional `"ignore_case": true`) |
+| `not_contains_all` | `{"substrings": ["hello", "world"]}` | output is missing at least one listed substring (empty list fails; all-or-nothing; optional `"ignore_case": true`) |
 | `count` | `{"substring": "step", "min": 2, "max": 3}` | output contains the substring a bounded number of times (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `regex` | `{"pattern": "^\\d+$"}` | the regex matches anywhere in the output (optional `"ignore_case": true` for a case-insensitive match) |
 | `regex_count` | `{"pattern": "\\d+", "min": 2, "max": 3}` | the regex matches a bounded number of times (at least one of `min`/`max` required; optional `"ignore_case": true`) |
@@ -198,12 +199,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all ninety-four with an example spec and a one-line
+prints all ninety-five with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (94):
+# Scorers (95):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -261,6 +262,7 @@ python -m agent_evals.cli --list-scorers
 #   not_regex                           {"type": "not_regex", "patterns": ["error", "fail"]}  the output matches none of the listed regexes
 #   not_regex_all                       {"type": "not_regex_all", "patterns": ["^\\d+$", "yes|no"]}  not every listed regex matches anywhere in the output
 #   not_regex_any                       {"type": "not_regex_any", "patterns": ["^\\d+$", "yes|no"]}  none of the listed regexes matches anywhere in the output
+#   not_contains_all                    {"type": "not_contains_all", "substrings": ["hello", "world"]}  output is missing at least one listed substring
 #   judge                               {"type": "judge", "judge": "stub", "rubric": {"criteria": [{"name": "mentions hello", "must_mention": ["hello"]}]}}  a judge scores the output against a rubric
 ```
 
@@ -2050,6 +2052,38 @@ are absent, so an output that slips in one of four forbidden phrases
 still earns most of its weight. An empty `substrings` list passes
 vacuously: there is nothing forbidden to find.
 
+The `not_contains_all` scorer is the not-all counterpart of
+`contains_all` on the bare output, mirroring
+`json_path_not_contains_all` on the whole output: where
+`contains_all` checks that every listed substring appears,
+this one checks that they do not all appear — an answer that
+must not recite every item on a list, a summary that must not
+combine every forbidden phrase, a reply that must leave at
+least one topic out. It is weaker than `not_contains`, which
+requires every listed substring to be absent: here an output
+naming some but not all of them still passes, with a full
+score. The substrings match anywhere in the output, like
+`contains_all`, and an empty substring is present in every
+output. An empty `substrings` list fails, because
+`contains_all` passes it vacuously: there is no listed
+substring the output can be missing. The score is
+all-or-nothing: 1.0 when at least one listed substring is
+missing, 0.0 when every one is present, with no partial
+credit mirroring the fraction `contains_all` found. A
+non-string substring is a scorer error, like
+`json_path_not_contains_all` (where `contains_all` would
+coerce it to a string), checked over the whole list up front,
+so a bad element is an error even when an earlier substring
+is already missing. It accepts an optional
+`"ignore_case": true`, case-folding both the substrings and
+the output like `contains_all`. A missing `substrings`, a
+non-list `substrings`, or a non-boolean `ignore_case` is a
+scorer error. The pass verdict negates `contains_all` on the
+same substrings (empty list included), a single substring
+negates `contains`, and against the string at a JSON path it
+agrees with `json_path_not_contains_all` — those consistency
+checks are pinned in the tests.
+
 The `keyword_order` scorer is the ordered counterpart of
 `contains_all`, for output that must name things in sequence — a
 procedure that has to name its steps in order ("gather", "verify",
@@ -2755,8 +2789,8 @@ single-value `not_one_of`, and a literal anchored
 single-pattern `not_regex` agrees the same way — those
 consistency checks are pinned in the tests.
 
-The `exact` and `not_exact` scorers and the eleven string scorers — `contains`, `contains_all`,
-`contains_any`, `not_contains`, `count`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `one_of`, `not_one_of` — and the
+The `exact` and `not_exact` scorers and the twelve string scorers — `contains`, `contains_all`,
+`contains_any`, `not_contains`, `not_contains_all`, `count`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `one_of`, `not_one_of` — and the
 `fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, `not_regex_any`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
 `{"type": "exact", "expected": "Hello", "ignore_case": true}`.
@@ -5141,7 +5175,7 @@ make demo    # run both example suites through the CLI
   malformed pattern, or a non-boolean `ignore_case` rejected
   as a scorer error, and negation consistency checks against
   `regex_any` pinned in tests.~~ (done in v1.28.0)
-- `not_contains_all` scorer: the not-all counterpart of
+- ~~`not_contains_all` scorer: the not-all counterpart of
   `contains_all` on the bare output — it checks that not
   every listed substring appears in the output,
   all-or-nothing scoring complementing `contains_all`
@@ -5151,4 +5185,14 @@ make demo    # run both example suites through the CLI
   non-list `substrings`, a non-string substring, or a
   non-boolean `ignore_case` rejected as a scorer error, and
   negation consistency checks against `contains_all` pinned
-  in tests.
+  in tests.~~ (done in v1.29.0)
+- `not_contains_any` scorer: the not-any counterpart of
+  `contains_any` on the bare output — it checks that none of
+  the listed substrings appears in the output, all-or-nothing
+  scoring complementing `contains_any` (where `not_contains`
+  gives partial credit for the fraction absent), an empty
+  `substrings` list passing because `contains_any` fails it,
+  a missing or non-list `substrings`, a non-string substring,
+  or a non-boolean `ignore_case` rejected as a scorer error,
+  and negation consistency checks against `contains_any`
+  pinned in tests.

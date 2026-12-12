@@ -5,7 +5,7 @@ unless you register a judge that calls one (see ``agent_evals.judge``).
 The agent under test is a plain Python callable.
 """
 
-__version__ = "1.28.0"
+__version__ = "1.29.0"
 
 from .evals import (
     SCORER_TYPES,

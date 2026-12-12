@@ -14,6 +14,7 @@ Design
       {"type": "contains_all", "substrings": ["hello", "world"]}
       {"type": "contains_any", "substrings": ["hello", "hi"]}
       {"type": "not_contains", "substrings": ["as an AI", "sorry"]}
+      {"type": "not_contains_all", "substrings": ["hello", "world"]}
       {"type": "starts_with", "prefix": "The answer is"}
       {"type": "not_starts_with", "prefix": "Sorry"}
       {"type": "ends_with", "suffix": "is 42"}
@@ -28,6 +29,7 @@ Design
 * The ``exact`` and ``not_exact`` scorers and the string
   scorers (``contains``,
   ``contains_all``, ``contains_any``, ``not_contains``,
+  ``not_contains_all``,
   ``starts_with``, ``not_starts_with``, ``ends_with``,
   ``not_ends_with``, ``one_of``, ``not_one_of``), and the
   ``fuzzy``, ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``,
@@ -719,6 +721,56 @@ def score_not_contains(
         f"found forbidden substrings: {', '.join(repr(s) for s in found)}",
         score,
     )
+
+
+def score_not_contains_all(
+    output: str, substrings: list, ignore_case: bool = False
+) -> tuple:
+    """Pass when the output is missing at least one listed substring.
+
+    The not-all counterpart of ``score_contains_all``, mirroring
+    ``json_path_not_contains_all`` on the whole output: where
+    ``contains_all`` checks that every listed substring appears,
+    this one checks that they do not all appear — an answer that
+    must not recite every item on a list, a summary that must not
+    combine every forbidden phrase, a reply that must leave at
+    least one topic out. It is weaker than ``not_contains``,
+    which requires every listed substring to be absent and gives
+    partial credit for the fraction absent: here an output naming
+    some but not all of them still passes. It delegates to
+    ``contains_all`` and negates the verdict, so the substrings
+    match anywhere in the output, like ``contains_all``, and an
+    empty substring is present in every output. An empty
+    ``substrings`` list fails, because ``contains_all`` passes it
+    vacuously — there is no listed substring the output can be
+    missing. A non-string substring is a scorer error, like
+    ``json_path_not_contains_all`` (where ``contains_all`` would
+    coerce it to a string), as are a missing or non-list
+    ``substrings`` and a non-boolean ``ignore_case``. The score
+    is all-or-nothing: 1.0 when at least one listed substring is
+    missing, 0.0 when every one is present, with no partial
+    credit mirroring the fraction ``contains_all`` found. With
+    ``ignore_case``, substrings and output are case-folded before
+    comparing; the detail still names the substrings as written
+    in the spec. The pass verdict negates ``contains_all`` on
+    the same substrings (empty list included), a single substring
+    negates ``contains``, and against the string at a JSON path
+    it agrees with ``json_path_not_contains_all`` — those
+    consistency checks are pinned in the tests.
+    """
+    for substring in substrings:
+        if not isinstance(substring, str):
+            raise ValueError(
+                "not_contains_all scorer requires string "
+                "'substrings', "
+                f"got {type(substring).__name__}"
+            )
+    all_found, detail, _ = score_contains_all(
+        output, substrings, ignore_case
+    )
+    if all_found:
+        return False, detail, 0.0
+    return True, detail, 1.0
 
 
 def score_count(
@@ -6762,6 +6814,8 @@ SCORER_TYPES = (
      "the output contains the keywords in the given order"),
     ("not_contains", {"substrings": ["as an AI", "sorry"]},
      "output contains none of the listed substrings"),
+    ("not_contains_all", {"substrings": ["hello", "world"]},
+     "output is missing at least one listed substring"),
     ("count", {"substring": "step", "min": 2, "max": 3},
      "output contains the substring a bounded number of times"),
     ("regex", {"pattern": r"^\d+$"},
@@ -6971,7 +7025,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_not_starts_with``, ``score_ends_with``, ``score_not_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
-    ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``, ``not_starts_with``,
+    ``contains_any``, ``keyword_order``, ``not_contains``, ``not_contains_all``, ``count``, ``starts_with``, ``not_starts_with``,
     ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``not_exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
     ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
@@ -7031,6 +7085,17 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         return score_not_contains(
             output,
             _as_substring_list(spec, kind),
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_contains_all":
+        substrings = spec.get("substrings")
+        if not isinstance(substrings, list):
+            raise ValueError(
+                "not_contains_all scorer requires a 'substrings' list"
+            )
+        return score_not_contains_all(
+            output,
+            substrings,
             _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "count":
