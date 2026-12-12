@@ -44,6 +44,7 @@ Design
       {"type": "json_path", "path": "$.result.total", "expected": 42}
       {"type": "json_path_not_exact", "path": "$.result.status",
        "expected": "failed"}
+      {"type": "json_path_not_exists", "path": "$.result.error"}
       {"type": "json_subset", "expected": {"status": "ok", "total": 42}}
       {"type": "json_equals", "expected": {"status": "ok", "total": 42}}
       {"type": "fuzzy", "expected": "hello world", "threshold": 0.8}
@@ -3151,6 +3152,47 @@ def score_json_path_exists(
     return True, f"{path} exists", 1.0
 
 
+def score_json_path_not_exists(output: str, path: str) -> tuple:
+    """Pass when no value at ``path`` exists in the output JSON.
+
+    The not-existence counterpart of ``score_json_path_exists``:
+    where that scorer checks that a path resolves, this one checks
+    that it does not — an agent that must not return an ``error``
+    field on success, a response that must not leak a ``debug``
+    object, a payload that must omit a deprecated key. Any present
+    value counts as existing, including a falsy one: ``0``,
+    ``false``, ``""``, an empty list, and ``null`` all fail,
+    because presence is not truthiness — this complements
+    ``json_path_exists`` without its ``non_null`` option, so a
+    present ``null`` is still present. The path is the same dotted
+    language ``json_path`` uses (optional ``$`` prefix, ``[n]``
+    array indices), so ``$.result.error`` and ``items[0].error``
+    both work; the root path ``$`` always exists, so it always
+    fails. An output that is not valid JSON fails with a score of
+    0.0 rather than passing — unparseable output is not evidence
+    the field is absent, so this is not a bare negation of
+    ``json_path_exists`` on that input. A missing ``path`` or a
+    malformed path is a scorer error. The score is all-or-nothing,
+    like ``json_path_exists``: 1.0 when the path is absent, 0.0
+    otherwise, so on valid JSON the verdict negates
+    ``json_path_exists`` and the score complements it — that
+    consistency check is pinned in the tests.
+    """
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if found:
+        return (
+            False,
+            f"expected {path} to not exist, got {extracted!r}",
+            0.0,
+        )
+    return True, f"{path} does not exist", 1.0
+
+
 def score_json_path_regex(
     output: str,
     path: str,
@@ -6144,6 +6186,8 @@ SCORER_TYPES = (
      "the length of the value at the JSON path falls in a bounded range"),
     ("json_path_exists", {"path": "$.result.id"},
      "the value at the JSON path exists"),
+    ("json_path_not_exists", {"path": "$.result.error"},
+     "the value at the JSON path does not exist"),
     ("json_path_regex", {"path": "$.result.id", "pattern": r"^USR-\d+$"},
      "the string at the JSON path matches the regex"),
     ("json_path_not_regex", {"path": "$.message", "patterns": [r"error", r"fail"]},
@@ -6738,6 +6782,15 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             output,
             str(spec["path"]),
             _as_bool_option(spec, "non_null", kind),
+        )
+    if kind == "json_path_not_exists":
+        if "path" not in spec:
+            raise ValueError(
+                "json_path_not_exists scorer requires a 'path'"
+            )
+        return score_json_path_not_exists(
+            output,
+            str(spec["path"]),
         )
     if kind == "json_path_regex":
         if "path" not in spec:

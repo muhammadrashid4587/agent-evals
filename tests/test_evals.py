@@ -5959,6 +5959,157 @@ class TestJsonPathExistsScorer(unittest.TestCase):
             self.assertEqual(exists[2], equals[2], output)
 
 
+class TestJsonPathNotExistsScorer(unittest.TestCase):
+    def test_missing_key_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_not_exists", "path": "$.result.error"}
+            ),
+            '{"result": {"id": 42}}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.result.error", detail)
+        self.assertIn("does not exist", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_present_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "json_path_not_exists", "path": "$.result.error"}
+            ),
+            '{"result": {"error": "boom"}}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("to not exist", detail)
+        self.assertIn("boom", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_falsy_values_still_exist(self):
+        # Presence is not truthiness: 0, false, "", an empty list,
+        # and null all count as existing, so absence fails — a
+        # present null is still present, like json_path_exists
+        # without non_null.
+        for output in (
+            '{"v": 0}',
+            '{"v": false}',
+            '{"v": ""}',
+            '{"v": []}',
+            '{"v": null}',
+        ):
+            ok, _, score = score_case(
+                _case({"type": "json_path_not_exists", "path": "$.v"}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_exists",
+                    "path": "results[0].error",
+                }
+            ),
+            '{"results": [{"name": "ada"}]}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_exists",
+                    "path": "results[0].error",
+                }
+            ),
+            '{"results": [{"error": "boom"}]}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_index_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_not_exists", "path": "$.items[3]"}
+            ),
+            '{"items": [1, 2]}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_parent_passes(self):
+        # A path through a missing parent resolves to nothing, so
+        # the nested field is absent too.
+        ok, _, score = score_case(
+            _case(
+                {"type": "json_path_not_exists", "path": "$.result.error"}
+            ),
+            '{"other": 1}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_root_path_always_exists(self):
+        # The empty path is the whole document, which always
+        # exists, so absence always fails there.
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_exists", "path": "$"}),
+            '{"a": 1}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_invalid_json_fails(self):
+        # Unparseable output is not evidence the field is absent,
+        # so this fails rather than passing.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_exists", "path": "$.v"}),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_not_exists", "path": "$.a..b"}
+                ),
+                '{"a": {}}',
+            )
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_not_exists"}),
+                '{"a": 1}',
+            )
+
+    def test_negates_json_path_exists_on_valid_json(self):
+        # On valid JSON the verdict negates json_path_exists
+        # (without non_null) and the score complements it.
+        for output, path in (
+            ('{"result": {"id": 42}}', "$.result.id"),
+            ('{"result": {"id": 42}}', "$.result.error"),
+            ('{"v": null}', "$.v"),
+            ('{"v": 0}', "$.missing"),
+            ('{"items": ["a"]}', "$.items[1]"),
+            ('{"items": ["a"]}', "$.items[0]"),
+            ('{"a": 1}', "$"),
+        ):
+            exists = score_case(
+                _case({"type": "json_path_exists", "path": path}),
+                output,
+            )
+            absent = score_case(
+                _case({"type": "json_path_not_exists", "path": path}),
+                output,
+            )
+            self.assertEqual(absent[0], not exists[0], (output, path))
+            self.assertEqual(absent[2], 1.0 - exists[2], (output, path))
+
+
 class TestJsonPathRegexScorer(unittest.TestCase):
     def test_match_passes(self):
         ok, detail, score = score_case(

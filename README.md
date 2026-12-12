@@ -15,10 +15,10 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Eighty-four scorers: exact match, not-exact match, substring, contains-all,
+- Eighty-five scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
-  not-exact value, JSON-path numeric range, JSON-path count, JSON-path length, JSON-path existence, JSON-path
+  not-exact value, JSON-path numeric range, JSON-path count, JSON-path length, JSON-path existence, JSON-path not-existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
   regex-all, JSON-path one-of, JSON-path not-one-of, JSON-path
   starts-with, JSON-path ends-with, JSON-path fuzzy similarity, JSON-path levenshtein similarity, JSON-path word count, JSON-path
@@ -137,6 +137,7 @@ detail; the run continues with the remaining cases.
 | `json_path_count` | `{"path": "$.items", "min": 2, "max": 5}` | the number of items at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_length` | `{"path": "$.message", "min": 5, "max": 50}` | the length of the value at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_exists` | `{"path": "$.result.id"}` | the value at the JSON path exists (optional `"non_null": true` requires it not be null) |
+| `json_path_not_exists` | `{"path": "$.result.error"}` | the value at the JSON path does not exist (a present `null` still counts as present; invalid JSON fails) |
 | `json_path_regex` | `{"path": "$.result.id", "pattern": "^USR-\\d+$"}` | the string at the JSON path matches the regex (optional `"ignore_case": true`) |
 | `json_path_not_regex` | `{"path": "$.message", "patterns": ["error", "fail"]}` | the string at the JSON path matches none of the listed regexes (empty list passes; partial credit is the fraction not matched; optional `"ignore_case": true`) |
 | `json_path_contains` | `{"path": "$.message", "substring": "hello"}` | the string at the JSON path contains the substring (optional `"ignore_case": true`) |
@@ -188,12 +189,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all eighty-four with an example spec and a one-line
+prints all eighty-five with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (84):
+# Scorers (85):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -202,6 +203,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_count                     {"type": "json_path_count", "path": "$.items", "min": 2, "max": 5}  the number of items at the JSON path falls in a bounded range
 #   json_path_length                    {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
 #   json_path_exists                    {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
+#   json_path_not_exists                {"type": "json_path_not_exists", "path": "$.result.error"}  the value at the JSON path does not exist
 #   json_path_regex                     {"type": "json_path_regex", "path": "$.result.id", "pattern": "^USR-\\d+$"}  the string at the JSON path matches the regex
 #   json_path_not_regex                 {"type": "json_path_not_regex", "path": "$.message", "patterns": ["error", "fail"]}  the string at the JSON path matches none of the listed regexes
 #   json_path_contains                  {"type": "json_path_contains", "path": "$.message", "substring": "hello"}  the string at the JSON path contains the substring
@@ -398,6 +400,27 @@ so there is no partial credit to give. A missing `path`, a
 malformed path, or a non-boolean `non_null` is a scorer error.
 Existence passes exactly when `json_path`, given the value
 actually at the path as its expected value, passes — the
+consistency check is pinned in the tests.
+
+The `json_path_not_exists` scorer is the not-existence
+counterpart of `json_path_exists`: where that scorer checks that
+a path resolves, this one checks that it does not — an agent
+that must not return an `error` field on success, a response
+that must not leak a `debug` object, a payload that must omit a
+deprecated key. Any present value counts as existing, including
+a falsy one: `0`, `false`, `""`, an empty list, and `null` all
+fail, because presence is not truthiness — this complements
+`json_path_exists` without its `non_null` option, so a present
+`null` is still present. It uses the same path language, so
+`$.result.error` and `items[0].error` both work; the root path
+`$` always exists, so it always fails. An output that is not
+valid JSON fails with a score of 0.0 rather than passing:
+unparseable output is not evidence the field is absent, so this
+is not a bare negation of `json_path_exists` on that input. A
+missing `path` or a malformed path is a scorer error. The score
+is all-or-nothing like `json_path_exists`: 1.0 when the path is
+absent, 0.0 otherwise, so on valid JSON the verdict negates
+`json_path_exists` and the score complements it — that
 consistency check is pinned in the tests.
 
 The `json_path_regex` scorer is the regex counterpart of
@@ -4714,11 +4737,20 @@ make demo    # run both example suites through the CLI
   error, and negation and agreement consistency checks against
   `json_path`, single-value `json_path_not_one_of`, and bare
   `not_exact` on the string at the path pinned in tests.~~ (done in v1.18.0)
-- `json_path_not_exists` scorer: the not-existence counterpart
+- ~~`json_path_not_exists` scorer: the not-existence counterpart
   of `json_path_exists` — it checks that no value is present at
   the JSON path (a present `null` still counts as present, like
   `json_path_exists` without `non_null`), all-or-nothing scoring
   complementing `json_path_exists` on valid JSON, invalid JSON
   failing rather than passing, a missing `path` or malformed
   path rejected as a scorer error, and negation consistency
-  checks against `json_path_exists` pinned in tests.
+  checks against `json_path_exists` pinned in tests.~~ (done in v1.19.0)
+- `json_not_equals` scorer: the not-equality counterpart of
+  `json_equals` — it checks that the output JSON is not deeply
+  equal to the listed `expected` value, with the same optional
+  `ignore_order` and `tolerance` handling as `json_equals`,
+  all-or-nothing scoring complementing `json_equals` on valid
+  JSON, invalid JSON failing rather than passing, a missing
+  `expected` or an invalid option rejected as a scorer error,
+  and negation consistency checks against `json_equals` pinned
+  in tests.
