@@ -41,6 +41,7 @@ Design
       {"type": "regex", "pattern": "^\\d+$"}
       {"type": "contains_regex", "pattern": "^\\d+$"}
       {"type": "json_schema", "schema": {"name": "str", "age": "int"}}
+      {"type": "json_not_schema", "schema": {"error": "str"}}
       {"type": "json_path", "path": "$.result.total", "expected": 42}
       {"type": "json_path_not_exact", "path": "$.result.status",
        "expected": "failed"}
@@ -2719,6 +2720,89 @@ def score_json_schema(output: str, schema: Any) -> tuple:
     if err is None:
         return True, "JSON shape matches", 1.0
     return False, err, 0.0
+
+
+def _validate_schema(schema: Any, path: str = "$") -> None:
+    """Raise ``ValueError`` if ``schema`` is not a well-formed shape.
+
+    Walks the whole schema eagerly, unlike ``_check_shape``, which
+    only reaches the subschemas the value actually touches: a
+    malformed subschema hiding behind an absent optional field or
+    past an earlier mismatch is still a scorer error, not a pass.
+    """
+    if isinstance(schema, str):
+        if schema not in _TYPE_NAMES:
+            raise ValueError(
+                f"unknown type name in schema at {path}: {schema!r}"
+            )
+        return
+    if isinstance(schema, dict):
+        for key, subschema in schema.items():
+            if not isinstance(key, str):
+                raise ValueError(
+                    f"invalid schema at {path}: field name {key!r} "
+                    "is not a string"
+                )
+            field = key[:-1] if key.endswith("?") else key
+            _validate_schema(subschema, f"{path}.{field}")
+        return
+    if isinstance(schema, list):
+        if len(schema) != 1:
+            raise ValueError(
+                f"array schema at {path} must have exactly one element"
+            )
+        _validate_schema(schema[0], f"{path}[]")
+        return
+    raise ValueError(f"invalid schema at {path}: {schema!r}")
+
+
+def score_json_not_schema(output: str, schema: Any) -> tuple:
+    """Pass when the output JSON does not have the given shape.
+
+    The not-shape counterpart of ``score_json_schema``: where that
+    scorer checks that the output JSON matches a shape, this one
+    checks that it does not — a response that must not come back
+    as an error object, a payload that must not fall back to a
+    legacy shape, a result that must not be a bare list of
+    strings. The shape language is the same one ``json_schema``
+    uses: a type name (``"str"``, ``"int"``, ``"float"``,
+    ``"bool"``, ``"list"``, ``"dict"``, ``"number"``), a dict of
+    ``field -> subschema`` for objects (a field name ending in
+    ``"?"`` is optional, and extra fields in the output do not
+    stop the shape from matching), or a one-element list
+    ``[subschema]`` for arrays, and ``bool`` is never accepted as
+    ``int`` or ``number``, so ``true`` does not match either. An
+    empty object schema ``{}`` matches any output object, so it
+    fails there, while a non-object output cannot match it and
+    passes. An output that is not valid JSON fails with a score
+    of 0.0 rather than passing — unparseable output is not
+    evidence the forbidden shape is absent, so this is not a bare
+    negation of ``json_schema`` on that input. A missing
+    ``schema``, or a malformed one anywhere in the schema (an
+    unknown type name, an array schema without exactly one
+    element, a non-string field name, or a subschema that is not
+    a type name, object, or array schema), is a scorer error,
+    checked over the whole schema before the output is read, so
+    a malformed subschema behind an absent optional field cannot
+    slip through as a pass. The score is all-or-nothing, like
+    ``json_schema``: 1.0 when the shape does not match, 0.0 when
+    it does, so on valid JSON the verdict negates ``json_schema``
+    and the score complements it — that consistency check is
+    pinned in the tests.
+    """
+    _validate_schema(schema)
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    err = _check_shape(value, schema)
+    if err is not None:
+        return True, f"JSON shape does not match: {err}", 1.0
+    return (
+        False,
+        f"expected JSON not to match schema {schema!r}, got {value!r}",
+        0.0,
+    )
 
 
 def _parse_json_path(path: str) -> list:
@@ -6298,6 +6382,8 @@ SCORER_TYPES = (
      "the regex matches anywhere in the output"),
     ("json_schema", {"schema": {"name": "str", "age": "int"}},
      "output is valid JSON with the given shape"),
+    ("json_not_schema", {"schema": {"error": "str"}},
+     "output is valid JSON without the given shape"),
     ("json_path", {"path": "$.result.total", "expected": 42},
      "the value at the JSON path equals the expected value"),
     ("json_path_not_exact", {"path": "$.result.status", "expected": "failed"},
@@ -6826,6 +6912,12 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         )
     if kind == "json_schema":
         return score_json_schema(output, spec["schema"])
+    if kind == "json_not_schema":
+        if "schema" not in spec:
+            raise ValueError(
+                "json_not_schema scorer requires a 'schema'"
+            )
+        return score_json_not_schema(output, spec["schema"])
     if kind == "json_path":
         if "expected" not in spec:
             raise ValueError("json_path scorer requires an 'expected' value")

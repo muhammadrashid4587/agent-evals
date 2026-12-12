@@ -131,6 +131,7 @@ detail; the run continues with the remaining cases.
 | `content_word_ratio` | `{"min": 0.6, "max": 0.9}` | the output's content word ratio (words not in the built-in English stopword list / total words) falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `contains_regex` | `{"pattern": "^\\d+$"}` | the regex matches anywhere in the output (optional `"ignore_case": true` for a case-insensitive match; a non-string `pattern` is a scorer error) |
 | `json_schema` | `{"schema": {"name": "str", "age": "int"}}` | output is valid JSON with the given shape |
+| `json_not_schema` | `{"schema": {"error": "str"}}` | output is valid JSON without the given shape (extra fields do not stop the shape matching; invalid JSON fails) |
 | `json_path` | `{"path": "$.result.total", "expected": 42}` | the value at the JSON path equals the expected value (optional `tolerance` for numbers) |
 | `json_path_not_exact` | `{"path": "$.result.status", "expected": "failed"}` | the value at the JSON path does not equal the expected value (optional `tolerance` for numbers; invalid JSON or a missing path fails) |
 | `json_path_numeric` | `{"path": "$.result.score", "min": 80, "max": 100}` | the number at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `tolerance` widens the band) |
@@ -191,12 +192,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all eighty-seven with an example spec and a one-line
+prints all eighty-eight with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (87):
+# Scorers (88):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -262,6 +263,34 @@ The JSON-schema shape language: a type name (`str`, `int`, `float`,
 `bool`, `list`, `dict`, `number`), a dict of `field -> subschema` for
 objects (a field name ending in `?` is optional), or a one-element list
 `[subschema]` for arrays. `bool` is never accepted as `int`.
+
+The `json_not_schema` scorer is the not-shape counterpart of
+`json_schema`: where that scorer checks that the output JSON
+matches a shape, this one checks that it does not — a response
+that must not come back as an error object, a payload that must
+not fall back to a legacy shape, a result that must not be a
+bare list of strings. The shape language is the same one
+`json_schema` uses, optional `?` fields included, and extra
+fields in the output do not stop the shape from matching, so
+`{"error": "boom", "request_id": "abc"}` still fails a
+`{"error": "str"}` schema. `bool` is never accepted as `int`
+or `number`, so `true` does not match either. An empty object
+schema `{}` matches any output object, so it fails there, while
+a non-object output cannot match it and passes. An output that
+is not valid JSON fails rather than passing: unparseable output
+is not evidence the forbidden shape is absent, so this is not a
+bare negation of `json_schema` on that input. A missing
+`schema`, or a malformed one anywhere in the schema (an unknown
+type name, an array schema without exactly one element, a
+non-string field name, or a subschema that is not a type name,
+object, or array schema), is a scorer error, checked over the
+whole schema before the output is read, so a malformed
+subschema behind an absent optional field cannot slip through
+as a pass. The score is all-or-nothing, like `json_schema`:
+1.0 when the shape does not match, 0.0 when it does, so on
+valid JSON the verdict negates `json_schema` and the score
+complements it — that consistency check is pinned in the
+tests.
 
 The JSON-path language: an optional leading `$`, dot-separated keys, and
 `[n]` array indices, e.g. `$.result.total` or `items[0].name`. A missing
@@ -4817,10 +4846,20 @@ make demo    # run both example suites through the CLI
   non-object `expected` or an invalid `tolerance` rejected as a
   scorer error, and negation consistency checks against
   `json_subset` pinned in tests.~~ (done in v1.21.0)
-- `json_not_schema` scorer: the not-shape counterpart of
+- ~~`json_not_schema` scorer: the not-shape counterpart of
   `json_schema` — it checks that the output JSON does not match
   the listed `schema` shape, all-or-nothing scoring complementing
   `json_schema` on valid JSON, invalid JSON failing rather than
   passing, a missing or malformed `schema` rejected as a scorer
   error, and negation consistency checks against `json_schema`
-  pinned in tests.
+  pinned in tests.~~ (done in v1.22.0)
+- `json_path_not_contains_all` scorer: the not-all counterpart
+  of `json_path_contains_all` — it checks that the string at
+  the JSON path is missing at least one of the listed
+  substrings, all-or-nothing scoring complementing
+  `json_path_contains_all` on a string value, invalid JSON, a
+  missing path, or a non-string value failing rather than
+  passing, a missing `path` or `substrings`, a malformed path,
+  or a non-boolean `ignore_case` rejected as a scorer error,
+  and negation consistency checks against
+  `json_path_contains_all` pinned in tests.

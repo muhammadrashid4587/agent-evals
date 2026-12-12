@@ -20863,6 +20863,240 @@ class TestJsonNotSubsetScorer(unittest.TestCase):
         self.assertEqual(report.results[0].score, 1.0)
 
 
+class TestJsonNotSchemaScorer(unittest.TestCase):
+    def test_different_shape_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_not_schema",
+                   "schema": {"error": "str"}}),
+            '{"status": "ok", "total": 42}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("JSON shape does not match", detail)
+        self.assertIn("error", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_wrong_field_type_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_not_schema",
+                   "schema": {"name": "str", "age": "int"}}),
+            '{"name": "ada", "age": "thirty-six"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.age", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_matching_shape_fails_despite_extra_keys(self):
+        # Shape match, like json_schema: extra fields do not stop
+        # the forbidden shape from matching.
+        ok, detail, score = score_case(
+            _case({"type": "json_not_schema",
+                   "schema": {"error": "str"}}),
+            '{"error": "boom", "request_id": "abc", "took_ms": 3}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("expected JSON not to match schema", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_optional_field_absent_still_matches_and_fails(self):
+        spec = {"type": "json_not_schema",
+                "schema": {"name": "str", "nick?": "str"}}
+        ok, _, score = score_case(_case(spec), '{"name": "ada"}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(spec), '{"name": "ada", "nick": "countess"}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        # Present but the wrong type breaks the shape.
+        ok, _, score = score_case(
+            _case(spec), '{"name": "ada", "nick": 7}')
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_nested_shape_and_array(self):
+        spec = {"type": "json_not_schema",
+                "schema": {"user": {"id": "int"}, "tags": ["str"]}}
+        ok, _, score = score_case(
+            _case(spec),
+            '{"user": {"id": 7, "name": "ada"}, "tags": ["a", "b"]}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        for output in ['{"user": {"id": "7"}, "tags": ["a"]}',
+                       '{"user": {"id": 7}, "tags": ["a", 2]}',
+                       '{"user": [7], "tags": []}',
+                       '{"tags": []}']:
+            ok, _, score = score_case(_case(spec), output)
+            self.assertTrue(ok, output)
+            self.assertEqual(score, 1.0)
+
+    def test_top_level_type_and_array_schemas(self):
+        for schema, matching, differing in [
+            ("str", '"hello"', "42"),
+            ("int", "42", "4.2"),
+            ("number", "4.2", '"4.2"'),
+            (["str"], '["a", "b"]', '["a", 2]'),
+            (["int"], "[]", "[1, true]"),
+        ]:
+            spec = {"type": "json_not_schema", "schema": schema}
+            ok, _, score = score_case(_case(spec), matching)
+            self.assertFalse(ok, (schema, matching))
+            self.assertEqual(score, 0.0)
+            ok, _, score = score_case(_case(spec), differing)
+            self.assertTrue(ok, (schema, differing))
+            self.assertEqual(score, 1.0)
+
+    def test_bool_is_not_int_or_number(self):
+        for schema in [{"flag": "int"}, {"flag": "number"}, "int"]:
+            ok, _, score = score_case(
+                _case({"type": "json_not_schema", "schema": schema}),
+                '{"flag": true}' if isinstance(schema, dict) else "true",
+            )
+            self.assertTrue(ok, schema)
+            self.assertEqual(score, 1.0)
+        ok, _, _ = score_case(
+            _case({"type": "json_not_schema",
+                   "schema": {"flag": "bool"}}),
+            '{"flag": true}')
+        self.assertFalse(ok)
+
+    def test_non_object_output_passes_object_schema(self):
+        spec = {"type": "json_not_schema",
+                "schema": {"error": "str"}}
+        for output in ['["error"]', '"error"', "42", "null", "true"]:
+            ok, _, score = score_case(_case(spec), output)
+            self.assertTrue(ok, output)
+            self.assertEqual(score, 1.0)
+
+    def test_empty_object_schema_fails_on_object_passes_elsewhere(self):
+        # An empty object schema matches any output object, like
+        # json_schema passing there.
+        spec = {"type": "json_not_schema", "schema": {}}
+        ok, _, score = score_case(_case(spec), '{"anything": true}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(_case(spec), "[1, 2]")
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_invalid_json_output_fails_rather_than_passing(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_not_schema",
+                   "schema": {"error": "str"}}),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_schema_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_not_schema"}), "{}")
+
+    def test_malformed_schema_raises(self):
+        for schema in ["string", "", 42, None, True, ["str", "int"],
+                       [], {"age": "integer"}, {"tags": []},
+                       {"tags": ["str", "int"]},
+                       {"user": {"id": 7}},
+                       {"user": None},
+                       [{1: "str"}],
+                       {"a": {"b": ["nope"]}}]:
+            with self.assertRaises(ValueError, msg=repr(schema)):
+                score_case(
+                    _case({"type": "json_not_schema",
+                           "schema": schema}),
+                    '{"age": 36, "tags": [], "user": {"id": 7}}',
+                )
+
+    def test_malformed_schema_raises_even_when_unreached(self):
+        # Whole-schema validation: a bad subschema behind an
+        # absent optional field, or past an earlier mismatch,
+        # is a scorer error rather than a pass.
+        for schema, output in [
+            ({"name": "str", "nick?": "string"}, '{"name": "ada"}'),
+            ({"name": "str", "age": "integer"}, '{"name": 7}'),
+            ({"error": "str", "detail?": []}, '{"status": "ok"}'),
+        ]:
+            with self.assertRaises(ValueError, msg=repr(schema)):
+                score_case(
+                    _case({"type": "json_not_schema",
+                           "schema": schema}),
+                    output,
+                )
+        # And before the output is even read.
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_not_schema",
+                       "schema": {"age": "integer"}}),
+                "{not json",
+            )
+
+    def test_negates_json_schema_on_valid_json(self):
+        cases = [
+            ({"name": "str", "age": "int"},
+             '{"name": "ada", "age": 36, "extra": true}'),
+            ({"name": "str", "age": "int"},
+             '{"name": "ada", "age": "36"}'),
+            ({"name": "str", "age": "int"}, '{"name": "ada"}'),
+            ({"name": "str", "nick?": "str"}, '{"name": "ada"}'),
+            ({"name": "str", "nick?": "str"},
+             '{"name": "ada", "nick": 7}'),
+            ({"user": {"id": "int"}, "tags": ["str"]},
+             '{"user": {"id": 7}, "tags": ["a"]}'),
+            ({"user": {"id": "int"}, "tags": ["str"]},
+             '{"user": {"id": 7}, "tags": ["a", 2]}'),
+            ({"flag": "int"}, '{"flag": true}'),
+            ({"flag": "number"}, '{"flag": 1.5}'),
+            ({}, '{"anything": true}'),
+            ({}, "[1, 2]"),
+            ("str", '"hello"'),
+            ("str", "42"),
+            (["int"], "[1, 2, 3]"),
+            (["int"], "[]"),
+            ({"error": "str"}, '"error"'),
+            ({"error": "str"}, "null"),
+        ]
+        for schema, output in cases:
+            schema_ok, _, schema_score = score_case(
+                _case({"type": "json_schema", "schema": schema}),
+                output)
+            not_ok, _, not_score = score_case(
+                _case({"type": "json_not_schema", "schema": schema}),
+                output)
+            self.assertEqual(not_ok, not schema_ok, (schema, output))
+            self.assertEqual(
+                not_score, 1.0 - schema_score, (schema, output))
+
+    def test_invalid_json_fails_both_schema_scorers(self):
+        for kind in ["json_schema", "json_not_schema"]:
+            ok, _, score = score_case(
+                _case({"type": kind, "schema": {"a": "int"}}),
+                "{not json",
+            )
+            self.assertFalse(ok, kind)
+            self.assertEqual(score, 0.0, kind)
+
+    def test_flows_through_suite_json(self):
+        suite = Suite.from_dict(
+            {
+                "name": "json-not-schema-demo",
+                "cases": [
+                    {
+                        "id": "not-an-error-object",
+                        "prompt": "Return the status object.",
+                        "scorer": {
+                            "type": "json_not_schema",
+                            "schema": {"error": "str"},
+                        },
+                    }
+                ],
+            }
+        )
+        report = run_suite(
+            suite, lambda prompt: '{"status": "ok", "total": 42}')
+        self.assertEqual(report.passed, 1)
+        self.assertEqual(report.results[0].score, 1.0)
+
+
 class TestIgnoreCaseScorers(unittest.TestCase):
     def test_contains_matches_other_case(self):
         ok, _, _ = score_case(
