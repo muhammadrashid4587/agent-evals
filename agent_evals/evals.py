@@ -5445,6 +5445,77 @@ def score_json_path_contains_any(
     return passed, f"{detail} at {path}", score
 
 
+def score_json_path_not_contains_any(
+    output: str,
+    path: str,
+    substrings: list,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON contains
+    none of the listed substrings.
+
+    The not-any counterpart of ``score_json_path_contains_any``:
+    where that scorer checks that a string at a path names at
+    least one accepted term, this one checks that it names none
+    of them — an agent whose summary must not mention any of a
+    set of forbidden terms, a status message that must not name
+    any failure outcome, a plan field that must avoid every
+    listed topic. It delegates to ``contains_any`` on the
+    extracted string and negates the verdict, so the substrings
+    match anywhere in the value. An empty ``substrings`` list
+    passes, because ``contains_any`` fails it — no listed
+    substring can be present, so none of them is. The path is
+    the same dotted language ``json_path`` uses (optional ``$``
+    prefix, ``[n]`` array indices), so ``$.summary`` and
+    ``items[0].title`` both work. An output that is not valid
+    JSON fails with a score of 0.0 rather than passing, a
+    missing key or index fails the same way, and a value at the
+    path that is not a string — a number, a bool, null, an
+    object — fails too, because only a string can contain
+    substrings, so a number ``42`` is not cleared of containing
+    ``"42"`` even though its string form would; on those inputs
+    this is not a bare negation of ``json_path_contains_any``,
+    which also fails them. The score is all-or-nothing,
+    complementing ``json_path_contains_any`` on a string value:
+    1.0 when no listed substring is present, 0.0 when at least
+    one is, where ``json_path_not_contains`` on the same list
+    gives partial credit for the fraction absent. With
+    ``ignore_case``, substrings and value are case-folded before
+    comparing; the detail still names the substrings as written
+    in the spec. On a string value the pass verdict negates
+    ``json_path_contains_any`` and the score complements it —
+    that consistency check is pinned in the tests.
+    """
+    for substring in substrings:
+        if not isinstance(substring, str):
+            raise ValueError(
+                "json_path_not_contains_any scorer requires string "
+                "'substrings', "
+                f"got {type(substring).__name__}"
+            )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    any_found, detail, _ = score_contains_any(
+        extracted, substrings, ignore_case
+    )
+    if any_found:
+        return False, f"{detail} at {path}", 0.0
+    return True, f"{detail} at {path}", 1.0
+
+
 def score_json_path_not_starts_with(
     output: str,
     path: str,
@@ -6533,6 +6604,8 @@ SCORER_TYPES = (
      "the string at the JSON path is missing at least one listed substring"),
     ("json_path_contains_any", {"path": "$.summary", "substrings": ["hello", "hi"]},
      "the string at the JSON path contains at least one listed substring"),
+    ("json_path_not_contains_any", {"path": "$.summary", "substrings": ["hello", "hi"]},
+     "the string at the JSON path contains none of the listed substrings"),
     ("json_path_not_starts_with", {"path": "$.message", "prefix": "Sorry"},
      "the string at the JSON path does not start with the prefix"),
     ("json_path_not_ends_with", {"path": "$.message", "suffix": "etc."},
@@ -6615,7 +6688,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``, ``not_starts_with``,
     ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``not_exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
-    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
+    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
@@ -7595,6 +7668,23 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 "json_path_contains_any scorer requires a 'substrings' list"
             )
         return score_json_path_contains_any(
+            output,
+            str(spec["path"]),
+            substrings,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_not_contains_any":
+        if "path" not in spec:
+            raise ValueError(
+                "json_path_not_contains_any scorer requires a 'path'"
+            )
+        substrings = spec.get("substrings")
+        if not isinstance(substrings, list):
+            raise ValueError(
+                "json_path_not_contains_any scorer requires a "
+                "'substrings' list"
+            )
+        return score_json_path_not_contains_any(
             output,
             str(spec["path"]),
             substrings,
