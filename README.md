@@ -15,8 +15,8 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Ninety-two scorers: exact match, not-exact match, substring, contains-all,
-  contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, regex-count,
+- Ninety-three scorers: exact match, not-exact match, substring, contains-all,
+  contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path count, JSON-path length, JSON-path existence, JSON-path not-existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
@@ -115,6 +115,7 @@ detail; the run continues with the remaining cases.
 | `regex_any` | `{"patterns": ["^\\d+$", "yes\|no"]}` | at least one of the listed regexes matches anywhere in the output (empty list fails; optional `"ignore_case": true`) |
 | `regex_all` | `{"patterns": ["^\\d+$", "yes\|no"]}` | every listed regex matches anywhere in the output (empty list passes; partial credit is the fraction matched; optional `"ignore_case": true`) |
 | `not_regex` | `{"patterns": ["error", "fail"]}` | the output matches none of the listed regexes (empty list passes; partial credit is the fraction not matched; optional `"ignore_case": true`) |
+| `not_regex_all` | `{"patterns": ["^\\d+$", "yes\|no"]}` | not every listed regex matches anywhere in the output (empty list fails; all-or-nothing; optional `"ignore_case": true`) |
 | `word_count` | `{"min": 10, "max": 50}` | the output has a bounded number of words (at least one of `min`/`max` required) |
 | `unique_words` | `{"min": 5, "max": 20}` | the output has a bounded number of distinct words (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `sentence_count` | `{"min": 2, "max": 5}` | the output has a bounded number of sentences (at least one of `min`/`max` required) |
@@ -196,12 +197,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all ninety-two with an example spec and a one-line
+prints all ninety-three with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (92):
+# Scorers (93):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -257,6 +258,7 @@ python -m agent_evals.cli --list-scorers
 #   regex_any                           {"type": "regex_any", "patterns": ["^\\d+$", "yes|no"]}  at least one of the listed regexes matches anywhere in the output
 #   regex_all                           {"type": "regex_all", "patterns": ["^\\d+$", "yes|no"]}  every listed regex matches anywhere in the output
 #   not_regex                           {"type": "not_regex", "patterns": ["error", "fail"]}  the output matches none of the listed regexes
+#   not_regex_all                       {"type": "not_regex_all", "patterns": ["^\\d+$", "yes|no"]}  not every listed regex matches anywhere in the output
 #   judge                               {"type": "judge", "judge": "stub", "rubric": {"criteria": [{"name": "mentions hello", "must_mention": ["hello"]}]}}  a judge scores the output against a rubric
 ```
 
@@ -2180,6 +2182,38 @@ single pattern negates `regex`, and against the string at a
 JSON path it agrees with `json_path_not_regex` — those
 consistency checks are pinned in the tests.
 
+The `not_regex_all` scorer is the not-all counterpart of
+`regex_all` on the bare output, mirroring
+`json_path_not_regex_all` on the whole output: where
+`regex_all` checks that every listed pattern matches, this one
+checks that they do not all match — an answer that must not
+combine every forbidden shape, a summary that must not carry
+both a date and a verdict pattern, a reply that must not use
+both a required import and a required call. It is weaker than
+`not_regex`, which requires none of the listed patterns to
+match and gives partial credit for the fraction not matched:
+here an output matching some but not all of them still passes,
+with a full score. The patterns match anywhere in the output,
+like `regex_all`, so `^USR-\d+$` anchors the whole output
+while `\d+` only needs digits somewhere in it, and an empty
+pattern matches everywhere. An empty `patterns` list fails,
+because `regex_all` passes it vacuously: there is no listed
+pattern the output can fail to match. The score is
+all-or-nothing: 1.0 when at least one listed pattern does not
+match, 0.0 when every one does, with no partial credit
+mirroring the fraction `regex_all` matched. Every pattern is
+compiled up front, so an invalid regex is a scorer error even
+when an earlier pattern already failed to match, and a
+non-string pattern is one too, like `contains_regex`. It
+accepts an optional `"ignore_case": true`, matching with
+`re.IGNORECASE` like `regex`. A missing `patterns`, a non-list
+`patterns`, or a non-boolean `ignore_case` is a scorer error.
+The pass verdict negates `regex_all` on the same patterns
+(empty list included), a single pattern negates `regex`, and
+against the string at a JSON path it agrees with
+`json_path_not_regex_all` — those consistency checks are
+pinned in the tests.
+
 The `word_count` scorer is the word-count counterpart of `length`
 with `"unit": "words"`: it passes when the output has a bounded
 number of words — an answer that has to be at least a paragraph, a
@@ -2689,12 +2723,12 @@ consistency checks are pinned in the tests.
 
 The `exact` and `not_exact` scorers and the eleven string scorers — `contains`, `contains_all`,
 `contains_any`, `not_contains`, `count`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `one_of`, `not_one_of` — and the
-`fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `regex_any`, `regex_all`, `not_regex`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
+`fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, `unique_words`, `keyword_density`, `type_token_ratio`, `hapax_ratio`, `stopword_ratio`, `content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
 `{"type": "exact", "expected": "Hello", "ignore_case": true}`.
 When set, the expected strings and the output are case-folded
 (`str.casefold`, so non-ASCII case pairs compare equal too) before
-comparing — `regex`, `contains_regex`, `regex_count`, `regex_any`, `regex_all`, and `not_regex` match with `re.IGNORECASE` instead — so `"Hello"`
+comparing — `regex`, `contains_regex`, `regex_count`, `regex_any`, `regex_all`, `not_regex`, and `not_regex_all` match with `re.IGNORECASE` instead — so `"Hello"`
 matches `"hello"` and a forbidden phrase
 fails `not_contains` in any casing. Scores and partial credit are
 unchanged — a `contains_all` case that finds 3 of 4 substrings in
@@ -5053,7 +5087,7 @@ make demo    # run both example suites through the CLI
   `ignore_case` rejected as a scorer error, and negation
   consistency checks against `json_path_regex_any` pinned
   in tests.~~ (done in v1.26.0)
-- `not_regex_all` scorer: the not-all counterpart of
+- ~~`not_regex_all` scorer: the not-all counterpart of
   `regex_all` on the bare output — it checks that not every
   listed regex matches anywhere in the output, all-or-nothing
   scoring complementing `regex_all` (where `not_regex`
@@ -5062,4 +5096,14 @@ make demo    # run both example suites through the CLI
   it vacuously, a missing or non-list `patterns`, a malformed
   pattern, or a non-boolean `ignore_case` rejected as a
   scorer error, and negation consistency checks against
-  `regex_all` pinned in tests.
+  `regex_all` pinned in tests.~~ (done in v1.27.0)
+- `not_regex_any` scorer: the not-any counterpart of
+  `regex_any` on the bare output — it checks that none of the
+  listed regexes matches anywhere in the output,
+  all-or-nothing scoring complementing `regex_any` (where
+  `not_regex` gives partial credit for the fraction not
+  matched), an empty `patterns` list passing because
+  `regex_any` fails it, a missing or non-list `patterns`, a
+  malformed pattern, or a non-boolean `ignore_case` rejected
+  as a scorer error, and negation consistency checks against
+  `regex_any` pinned in tests.
