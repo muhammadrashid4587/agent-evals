@@ -20090,6 +20090,343 @@ class TestKeywordOrderScorer(unittest.TestCase):
         self.assertLess(ordered[2], 1.0)
 
 
+class TestNotKeywordOrderScorer(unittest.TestCase):
+    def test_out_of_order_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_order",
+                    "keywords": ["gather", "verify", "submit"],
+                }
+            ),
+            "first verify the facts, then gather them, then submit",
+        )
+        self.assertTrue(ok)
+        self.assertIn("out of order", detail)
+        self.assertIn("'verify'", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_keyword_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_order",
+                    "keywords": ["gather", "verify", "submit"],
+                }
+            ),
+            "gather the facts, then verify them",
+        )
+        self.assertTrue(ok)
+        self.assertIn("missing", detail)
+        self.assertIn("'submit'", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_none_present_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_keyword_order", "keywords": ["a", "b"]}
+            ),
+            "nothing here",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_in_order_fails_with_zero(self):
+        # All-or-nothing: no partial credit however the keywords
+        # are arranged, as long as they all appear in order.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_order",
+                    "keywords": ["gather", "verify", "submit"],
+                }
+            ),
+            "first gather the facts, then verify them, then submit",
+        )
+        self.assertFalse(ok)
+        self.assertIn("in order", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_last_scores_one_unlike_keyword_order(self):
+        # All-or-nothing where keyword_order gives partial credit
+        # for the longest ordered prefix: two of three in order
+        # scores 1.0 here, 2/3 there.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_order",
+                    "keywords": ["gather", "verify", "submit"],
+                }
+            ),
+            "gather the facts, then verify them",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        partial_ok, _, partial_score = score_case(
+            _case(
+                {
+                    "type": "keyword_order",
+                    "keywords": ["gather", "verify", "submit"],
+                }
+            ),
+            "gather the facts, then verify them",
+        )
+        self.assertFalse(partial_ok)
+        self.assertAlmostEqual(partial_score, 2 / 3)
+
+    def test_empty_list_fails(self):
+        # keyword_order passes an empty list vacuously, so its
+        # negation fails it: no listed keyword can be missing or
+        # out of order.
+        ok, _, score = score_case(
+            _case({"type": "not_keyword_order", "keywords": []}),
+            "anything at all",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_keyword_is_present_everywhere(self):
+        ok, _, score = score_case(
+            _case({"type": "not_keyword_order", "keywords": [""]}),
+            "anything",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_order",
+                    "keywords": ["gather", ""],
+                }
+            ),
+            "gather the facts",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_repeated_keyword_needs_a_second_occurrence(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_order",
+                    "keywords": ["step", "step"],
+                }
+            ),
+            "one step only",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_order",
+                    "keywords": ["step", "step"],
+                }
+            ),
+            "step one, then step two",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_keyword_matches_anywhere(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_order",
+                    "keywords": ["ell", "orl"],
+                }
+            ),
+            "hello world",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_order",
+                    "keywords": ["Gather", "VERIFY"],
+                    "ignore_case": True,
+                }
+            ),
+            "GATHER then verify",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_order",
+                    "keywords": ["Gather", "VERIFY"],
+                    "ignore_case": True,
+                }
+            ),
+            "VERIFY then gather",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_case_sensitive_by_default(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_order",
+                    "keywords": ["gather", "verify"],
+                }
+            ),
+            "GATHER then VERIFY",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_keywords_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_keyword_order"}), "gather")
+
+    def test_non_list_keywords_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_keyword_order",
+                        "keywords": "gather",
+                    }
+                ),
+                "gather",
+            )
+
+    def test_non_string_keyword_raises(self):
+        # Unlike keyword_order, which coerces elements to
+        # strings, a non-string keyword is a scorer error here.
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_keyword_order", "keywords": [42]}
+                ),
+                "42",
+            )
+
+    def test_non_string_keyword_raises_even_when_one_is_missing(self):
+        # Every keyword is validated up front, so a bad element
+        # is a scorer error even when an earlier keyword is
+        # already missing (which alone would pass this scorer).
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_keyword_order",
+                        "keywords": ["gather", 42],
+                    }
+                ),
+                "nothing here",
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_keyword_order",
+                        "keywords": ["a"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                "a",
+            )
+
+    def test_negates_keyword_order(self):
+        # The verdict negates keyword_order on the same keywords,
+        # the empty list included; the score is all-or-nothing,
+        # so it complements the verdict rather than the partial
+        # credit keyword_order gives.
+        keywords = ["gather", "verify", "submit"]
+        for output in (
+            "gather verify submit",
+            "verify gather submit",
+            "gather verify",
+            "nothing here",
+        ):
+            with self.subTest(output=output):
+                not_ok, not_detail, not_score = score_case(
+                    _case(
+                        {
+                            "type": "not_keyword_order",
+                            "keywords": keywords,
+                        }
+                    ),
+                    output,
+                )
+                ordered_ok, ordered_detail, _ = score_case(
+                    _case(
+                        {
+                            "type": "keyword_order",
+                            "keywords": keywords,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not ordered_ok)
+                self.assertEqual(not_detail, ordered_detail)
+                self.assertEqual(
+                    not_score, 0.0 if ordered_ok else 1.0
+                )
+        not_ok, _, not_score = score_case(
+            _case({"type": "not_keyword_order", "keywords": []}),
+            "anything",
+        )
+        ordered_ok, _, _ = score_case(
+            _case({"type": "keyword_order", "keywords": []}),
+            "anything",
+        )
+        self.assertEqual(not_ok, not ordered_ok)
+        self.assertEqual(not_score, 0.0 if ordered_ok else 1.0)
+
+    def test_single_keyword_negates_contains(self):
+        for output in ("hello there", "goodbye for now"):
+            with self.subTest(output=output):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "not_keyword_order",
+                            "keywords": ["hello"],
+                        }
+                    ),
+                    output,
+                )
+                contains_ok, _, contains_score = score_case(
+                    _case(
+                        {"type": "contains", "substring": "hello"}
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not contains_ok)
+                self.assertEqual(not_score, 1.0 - contains_score)
+
+    def test_out_of_order_passes_contains_all_and_this(self):
+        # Presence without order passes contains_all and this
+        # scorer, and fails keyword_order: order is the only
+        # thing being negated.
+        output = "verify then gather then submit"
+        keywords = ["gather", "verify", "submit"]
+        unordered = score_case(
+            _case({"type": "contains_all", "substrings": keywords}),
+            output,
+        )
+        ordered = score_case(
+            _case({"type": "keyword_order", "keywords": keywords}),
+            output,
+        )
+        not_ordered = score_case(
+            _case({"type": "not_keyword_order", "keywords": keywords}),
+            output,
+        )
+        self.assertTrue(unordered[0])
+        self.assertFalse(ordered[0])
+        self.assertTrue(not_ordered[0])
+        self.assertEqual(not_ordered[2], 1.0)
+
+
 class TestJsonSubsetScorer(unittest.TestCase):
     def test_extra_keys_ignored(self):
         ok, _, _ = score_case(

@@ -16,6 +16,7 @@ Design
       {"type": "not_contains", "substrings": ["as an AI", "sorry"]}
       {"type": "not_contains_all", "substrings": ["hello", "world"]}
       {"type": "not_contains_any", "substrings": ["hello", "hi"]}
+      {"type": "not_keyword_order", "keywords": ["step", "verify", "done"]}
       {"type": "starts_with", "prefix": "The answer is"}
       {"type": "not_starts_with", "prefix": "Sorry"}
       {"type": "ends_with", "suffix": "is 42"}
@@ -30,7 +31,7 @@ Design
 * The ``exact`` and ``not_exact`` scorers and the string
   scorers (``contains``,
   ``contains_all``, ``contains_any``, ``not_contains``,
-  ``not_contains_all``, ``not_contains_any``,
+  ``not_contains_all``, ``not_contains_any``, ``not_keyword_order``,
   ``starts_with``, ``not_starts_with``, ``ends_with``,
   ``not_ends_with``, ``one_of``, ``not_one_of``), and the
   ``fuzzy``, ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``,
@@ -689,6 +690,56 @@ def score_keyword_order(
     else:
         detail = f"keyword {blocker!r} missing"
     return False, detail, score
+
+
+def score_not_keyword_order(
+    output: str, keywords: list, ignore_case: bool = False
+) -> tuple:
+    """Pass when the keywords do not all appear in the given order.
+
+    The not-in-order counterpart of ``score_keyword_order``: where
+    that scorer checks that every listed keyword appears in the
+    given order, this one checks that they do not — a reply that
+    must not recite a procedure in sequence, a summary that must
+    not cover topics in a set order, an answer that must leave
+    at least one step out or name them out of sequence. It is
+    all-or-nothing where ``keyword_order`` gives partial credit
+    for the longest ordered prefix: here an output that gets
+    every keyword in order scores 0.0, and one that misses or
+    misorders any of them scores 1.0, however long the ordered
+    prefix was. It delegates to ``keyword_order`` and negates
+    the verdict, so each keyword must appear after the previous
+    one ends, like ``keyword_order`` — a repeated keyword needs
+    a second occurrence — and an empty keyword is present at
+    every position. An empty ``keywords`` list fails, because
+    ``keyword_order`` passes it vacuously — there is no listed
+    keyword the output can be missing or misordering. A
+    non-string keyword is a scorer error (where
+    ``keyword_order`` would coerce it to a string), as are a
+    missing or non-list ``keywords`` and a non-boolean
+    ``ignore_case``. The score is all-or-nothing, complementing
+    ``keyword_order``: 1.0 when the keywords do not all appear
+    in order, 0.0 when they do. With ``ignore_case``, keywords
+    and output are case-folded before comparing; the detail
+    still names the keywords as written in the spec. The pass
+    verdict negates ``keyword_order`` on the same keywords
+    (empty list included), and a single keyword negates
+    ``contains`` — those consistency checks are pinned in the
+    tests.
+    """
+    for keyword in keywords:
+        if not isinstance(keyword, str):
+            raise ValueError(
+                "not_keyword_order scorer requires string "
+                "'keywords', "
+                f"got {type(keyword).__name__}"
+            )
+    in_order, detail, _ = score_keyword_order(
+        output, keywords, ignore_case
+    )
+    if in_order:
+        return False, detail, 0.0
+    return True, detail, 1.0
 
 
 def score_not_contains(
@@ -6864,6 +6915,8 @@ SCORER_TYPES = (
      "output contains at least one listed substring"),
     ("keyword_order", {"keywords": ["step", "verify", "done"]},
      "the output contains the keywords in the given order"),
+    ("not_keyword_order", {"keywords": ["step", "verify", "done"]},
+     "the output does not contain the keywords in the given order"),
     ("not_contains", {"substrings": ["as an AI", "sorry"]},
      "output contains none of the listed substrings"),
     ("not_contains_all", {"substrings": ["hello", "world"]},
@@ -7079,7 +7132,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_not_starts_with``, ``score_ends_with``, ``score_not_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
-    ``contains_any``, ``keyword_order``, ``not_contains``, ``not_contains_all``, ``not_contains_any``, ``count``, ``starts_with``, ``not_starts_with``,
+    ``contains_any``, ``keyword_order``, ``not_keyword_order``, ``not_contains``, ``not_contains_all``, ``not_contains_any``, ``count``, ``starts_with``, ``not_starts_with``,
     ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``not_exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
     ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
@@ -7133,6 +7186,17 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         return score_keyword_order(
             output,
             _as_substring_list(spec, kind, key="keywords"),
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_keyword_order":
+        keywords = spec.get("keywords")
+        if not isinstance(keywords, list):
+            raise ValueError(
+                "not_keyword_order scorer requires a 'keywords' list"
+            )
+        return score_not_keyword_order(
+            output,
+            keywords,
             _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "not_contains":
