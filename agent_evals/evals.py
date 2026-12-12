@@ -3680,6 +3680,90 @@ def score_json_path_regex_all(
     )
 
 
+def score_json_path_not_regex_all(
+    output: str,
+    path: str,
+    patterns: list,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when not every listed regex matches anywhere in the
+    string at ``path``.
+
+    The not-all counterpart of ``score_json_path_regex_all``:
+    where that scorer checks that every listed pattern matches
+    a string at a path, this one checks that they do not all
+    match — an agent whose message must not combine every
+    forbidden shape, a summary that must not carry both a date
+    and a verdict pattern, a code field that must not use both
+    a required import and a required call. It is weaker than
+    ``json_path_not_regex``, which requires none of the listed
+    patterns to match: here a value matching some but not all
+    of them still passes. It delegates to ``regex_all`` on the
+    extracted string and negates the verdict, so the patterns
+    match anywhere in the value (``re.search``), like
+    ``json_path_regex_all``. An empty ``patterns`` list fails,
+    because ``regex_all`` passes it vacuously — there is no
+    listed pattern the value can fail to match. The path is
+    the same dotted language ``json_path`` uses (optional
+    ``$`` prefix, ``[n]`` array indices), so ``$.message``
+    and ``items[0].name`` both work. An output that is not
+    valid JSON fails with a score of 0.0 rather than passing,
+    a missing key or index fails the same way, and a value at
+    the path that is not a string — a number, a bool, null,
+    an object — fails too, because only a string has text to
+    match, so a number ``42`` is not cleared of matching
+    ``^\\d+$`` even though its string form would; on those
+    inputs this is not a bare negation of
+    ``json_path_regex_all``, which also fails them. Every
+    pattern is compiled up front, so an invalid regex is a
+    scorer error even when an earlier pattern already failed
+    to match, and a non-string pattern is one too, like
+    ``contains_regex``. A malformed path is a scorer error
+    too. The score is all-or-nothing: 1.0 when at least one
+    listed pattern does not match, 0.0 when every one does,
+    with no partial credit mirroring the fraction
+    ``json_path_regex_all`` matched. With ``ignore_case``,
+    the match is case-insensitive (``re.IGNORECASE``). On a
+    string value the pass verdict negates
+    ``json_path_regex_all`` — that consistency check is
+    pinned in the tests.
+    """
+    flags = re.IGNORECASE if ignore_case else 0
+    for pattern in patterns:
+        if not isinstance(pattern, str):
+            raise ValueError(
+                "json_path_not_regex_all scorer requires string "
+                "'patterns', "
+                f"got {type(pattern).__name__}"
+            )
+        try:
+            re.compile(pattern, flags)
+        except re.error as exc:
+            raise ValueError(f"invalid regex {pattern!r}: {exc}") from exc
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    all_matched, detail, _ = score_regex_all(
+        extracted, patterns, ignore_case
+    )
+    if all_matched:
+        return False, f"{detail} at {path}", 0.0
+    return True, f"{detail} at {path}", 1.0
+
+
+
 def score_json_path_one_of(
     output: str,
     path: str,
@@ -6556,6 +6640,8 @@ SCORER_TYPES = (
      "at least one of the listed regexes matches anywhere in the string at the JSON path"),
     ("json_path_regex_all", {"path": "$.message", "patterns": [r"^\d+$", "yes|no"]},
      "every listed regex matches anywhere in the string at the JSON path"),
+    ("json_path_not_regex_all", {"path": "$.message", "patterns": [r"^\d+$", "yes|no"]},
+     "not every listed regex matches anywhere in the string at the JSON path"),
     ("json_path_one_of", {"path": "$.result.status", "values": ["ok", "done", "pending"]},
      "the value at the JSON path equals one of the listed values"),
     ("json_path_not_one_of", {"path": "$.result.status", "values": ["failed", "error"]},
@@ -6688,7 +6774,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``contains_any``, ``keyword_order``, ``not_contains``, ``count``, ``starts_with``, ``not_starts_with``,
     ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``not_exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
-    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
+    ``contains_regex``, ``regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
@@ -7239,6 +7325,23 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 "json_path_regex_all scorer requires a 'patterns' list"
             )
         return score_json_path_regex_all(
+            output,
+            str(spec["path"]),
+            patterns,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_not_regex_all":
+        if "path" not in spec:
+            raise ValueError(
+                "json_path_not_regex_all scorer requires a 'path'"
+            )
+        patterns = spec.get("patterns")
+        if not isinstance(patterns, list):
+            raise ValueError(
+                "json_path_not_regex_all scorer requires a "
+                "'patterns' list"
+            )
+        return score_json_path_not_regex_all(
             output,
             str(spec["path"]),
             patterns,
