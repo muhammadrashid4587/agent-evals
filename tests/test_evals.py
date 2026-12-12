@@ -782,6 +782,301 @@ class TestNotContainsAllScorer(unittest.TestCase):
                 self.assertAlmostEqual(bare_score, path_score)
 
 
+
+class TestNotContainsAnyScorer(unittest.TestCase):
+    def test_none_present_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_contains_any",
+                    "substrings": ["hello", "hi"],
+                }
+            ),
+            "goodbye for now",
+        )
+        self.assertTrue(ok)
+        self.assertIn("hello", detail)
+        self.assertIn("hi", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_one_present_fails_with_zero(self):
+        # All-or-nothing: no partial credit for the substrings
+        # that are absent.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_contains_any",
+                    "substrings": ["hello", "hi"],
+                }
+            ),
+            "say hi there",
+        )
+        self.assertFalse(ok)
+        self.assertIn("hi", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_all_present_fails_with_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_contains_any",
+                    "substrings": ["hello", "hi"],
+                }
+            ),
+            "hello, hi there",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_one_present_scores_zero_unlike_not_contains(self):
+        # Same verdict as not_contains, but all-or-nothing where
+        # that scorer gives partial credit for the fraction
+        # absent: one of two present scores 0.0 here, 0.5 there.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_contains_any",
+                    "substrings": ["hello", "world"],
+                }
+            ),
+            "hello there",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        partial_ok, _, partial_score = score_case(
+            _case(
+                {"type": "not_contains", "substrings": ["hello", "world"]}
+            ),
+            "hello there",
+        )
+        self.assertFalse(partial_ok)
+        self.assertAlmostEqual(partial_score, 0.5)
+
+    def test_empty_list_passes(self):
+        # contains_any fails an empty list, so its negation
+        # passes it: no listed substring can be present.
+        ok, _, score = score_case(
+            _case({"type": "not_contains_any", "substrings": []}),
+            "anything at all",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_empty_substring_is_present_everywhere(self):
+        ok, _, score = score_case(
+            _case({"type": "not_contains_any", "substrings": [""]}),
+            "anything",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_contains_any",
+                    "substrings": ["", "world"],
+                }
+            ),
+            "hello there",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_substring_matches_anywhere(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_contains_any",
+                    "substrings": ["ell", "xyz"],
+                }
+            ),
+            "hello world",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_contains_any",
+                    "substrings": ["hello", "hi"],
+                    "ignore_case": True,
+                }
+            ),
+            "HELLO there",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_contains_any",
+                    "substrings": ["hello", "hi"],
+                    "ignore_case": True,
+                }
+            ),
+            "GOODBYE for now",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_case_sensitive_by_default(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_contains_any",
+                    "substrings": ["hello", "hi"],
+                }
+            ),
+            "HELLO HI",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_substrings_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_contains_any"}), "hello")
+
+    def test_non_list_substrings_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_contains_any", "substrings": "hello"}
+                ),
+                "hello",
+            )
+
+    def test_non_string_substring_raises(self):
+        # Unlike contains_any, which coerces elements to strings,
+        # a non-string substring is a scorer error here, like
+        # json_path_not_contains_any.
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_contains_any", "substrings": [42]}
+                ),
+                "42",
+            )
+
+    def test_non_string_substring_raises_even_when_one_is_present(self):
+        # Every substring is validated up front, so a bad element
+        # is a scorer error even when an earlier substring is
+        # already present (which alone would fail this scorer).
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_contains_any",
+                        "substrings": ["hello", 42],
+                    }
+                ),
+                "hello there",
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_contains_any",
+                        "substrings": ["hello"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                "hello",
+            )
+
+    def test_negates_contains_any(self):
+        # The verdict negates contains_any on the same substrings
+        # and the all-or-nothing score complements it, the empty
+        # list included.
+        substrings = ["hello", "hi", "hey"]
+        for output in ("goodbye", "say hi", "hello, hi, hey"):
+            with self.subTest(output=output):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "not_contains_any",
+                            "substrings": substrings,
+                        }
+                    ),
+                    output,
+                )
+                any_ok, _, any_score = score_case(
+                    _case(
+                        {
+                            "type": "contains_any",
+                            "substrings": substrings,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not any_ok)
+                self.assertEqual(not_score, 1.0 - any_score)
+        not_ok, _, not_score = score_case(
+            _case({"type": "not_contains_any", "substrings": []}),
+            "anything",
+        )
+        any_ok, _, any_score = score_case(
+            _case({"type": "contains_any", "substrings": []}), "anything"
+        )
+        self.assertEqual(not_ok, not any_ok)
+        self.assertEqual(not_score, 1.0 - any_score)
+
+    def test_single_substring_negates_contains(self):
+        for output in ("hello there", "goodbye for now"):
+            with self.subTest(output=output):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "not_contains_any",
+                            "substrings": ["hello"],
+                        }
+                    ),
+                    output,
+                )
+                contains_ok, _, contains_score = score_case(
+                    _case(
+                        {"type": "contains", "substring": "hello"}
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not contains_ok)
+                self.assertEqual(not_score, 1.0 - contains_score)
+
+    def test_agrees_with_json_path_not_contains_any(self):
+        # Against the string at a JSON path this agrees with
+        # json_path_not_contains_any — verdict and score, empty
+        # list included.
+        for value, substrings in (
+            ("hello there", ["hello", "hi"]),
+            ("goodbye for now", ["hello", "hi"]),
+            ("anything at all", []),
+        ):
+            with self.subTest(value=value, substrings=substrings):
+                bare_ok, _, bare_score = score_case(
+                    _case(
+                        {
+                            "type": "not_contains_any",
+                            "substrings": substrings,
+                        }
+                    ),
+                    value,
+                )
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_contains_any",
+                            "path": "$.summary",
+                            "substrings": substrings,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertEqual(bare_ok, path_ok)
+                self.assertAlmostEqual(bare_score, path_score)
+
+
 class TestCountScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         ok, detail, score = score_case(
