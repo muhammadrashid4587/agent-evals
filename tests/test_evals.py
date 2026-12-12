@@ -4608,6 +4608,199 @@ class TestJsonPathScorer(unittest.TestCase):
             score_case(_case({"type": "json_path", "path": "$.a"}), '{"a": 1}')
 
 
+class TestJsonPathNotExactScorer(unittest.TestCase):
+    def _spec(self, **kw):
+        return {"type": "json_path_not_exact", **kw}
+
+    def test_different_value_passes(self):
+        ok, detail, score = score_case(
+            _case(self._spec(path="$.result.status", expected="failed")),
+            '{"result": {"status": "ok"}}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.result.status != 'failed'", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_forbidden_value_fails(self):
+        ok, detail, score = score_case(
+            _case(self._spec(path="$.result.status", expected="failed")),
+            '{"result": {"status": "failed"}}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("expected $.result.status != 'failed'", detail)
+        self.assertIn("got 'failed'", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(self._spec(path="items[1].name", expected="b")),
+            '{"items": [{"name": "a"}, {"name": "c"}]}',
+        )
+        self.assertTrue(ok)
+        ok, _, _ = score_case(
+            _case(self._spec(path="items[1].name", expected="b")),
+            '{"items": [{"name": "a"}, {"name": "b"}]}',
+        )
+        self.assertFalse(ok)
+
+    def test_missing_key_and_index_fail_not_pass(self):
+        # A value that is not there is not evidence it differs.
+        for path, output in (
+            ("$.missing", '{"total": 1}'),
+            ("$.items[5]", '{"items": [1]}'),
+        ):
+            with self.subTest(path=path):
+                ok, _, score = score_case(
+                    _case(self._spec(path=path, expected=1)), output
+                )
+                self.assertFalse(ok)
+                self.assertEqual(score, 0.0)
+
+    def test_invalid_json_fails_not_pass(self):
+        ok, detail, score = score_case(
+            _case(self._spec(path="$.a", expected=1)), "{not json"
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_numeric_tolerance_forbids_nearby(self):
+        spec = self._spec(path="$.pi", expected=3.14, tolerance=0.01)
+        ok, _, score = score_case(_case(spec), '{"pi": 3.14159}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(_case(spec), '{"pi": 3.20}')
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_int_float_equal_and_bool_is_not_int(self):
+        ok, _, _ = score_case(
+            _case(self._spec(path="$.total", expected=42.0)),
+            '{"total": 42}',
+        )
+        self.assertFalse(ok)
+        ok, _, _ = score_case(
+            _case(self._spec(path="$.flag", expected=1)),
+            '{"flag": true}',
+        )
+        self.assertTrue(ok)
+        ok, _, _ = score_case(
+            _case(self._spec(path="$.flag", expected=True)),
+            '{"flag": 1}',
+        )
+        self.assertTrue(ok)
+
+    def test_null_list_and_object_expected(self):
+        for expected, output, want in (
+            (None, '{"note": null}', False),
+            (None, '{"note": "x"}', True),
+            ([1, 2], '{"v": [1, 2]}', False),
+            ([1, 2], '{"v": [2, 1]}', True),
+            ({"a": 1}, '{"v": {"a": 1}}', False),
+            ({"a": 1}, '{"v": {"a": 1, "b": 2}}', True),
+        ):
+            with self.subTest(expected=expected, output=output):
+                ok, _, _ = score_case(
+                    _case(self._spec(path="$.v" if "v" in output else "$.note",
+                                     expected=expected)),
+                    output,
+                )
+                self.assertEqual(ok, want)
+
+    def test_missing_path_or_expected_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case(self._spec(expected="failed")), '{"a": 1}')
+        with self.assertRaises(ValueError):
+            score_case(_case(self._spec(path="$.a")), '{"a": 1}')
+
+    def test_malformed_path_raises(self):
+        for path in ("$.a..b", "$.a[x]", ""):
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    score_case(
+                        _case(self._spec(path=path, expected=1)),
+                        '{"a": {}}',
+                    )
+
+    def test_bad_tolerance_raises(self):
+        for tolerance in (-0.1, "0.1", True, float("nan"), float("inf")):
+            with self.subTest(tolerance=tolerance):
+                with self.assertRaises(ValueError):
+                    score_case(
+                        _case(self._spec(path="$.a", expected=1,
+                                         tolerance=tolerance)),
+                        '{"a": 2}',
+                    )
+
+    def test_negates_json_path_when_value_present(self):
+        for output, expected, tolerance in (
+            ('{"s": "ok"}', "failed", 0.0),
+            ('{"s": "failed"}', "failed", 0.0),
+            ('{"s": 42}', 42.0, 0.0),
+            ('{"s": true}', 1, 0.0),
+            ('{"s": null}', None, 0.0),
+            ('{"s": 3.14159}', 3.14, 0.01),
+            ('{"s": 3.20}', 3.14, 0.01),
+        ):
+            with self.subTest(output=output, expected=expected):
+                not_ok, _, not_score = score_case(
+                    _case(self._spec(path="$.s", expected=expected,
+                                     tolerance=tolerance)),
+                    output,
+                )
+                exact_ok, _, exact_score = score_case(
+                    _case({"type": "json_path", "path": "$.s",
+                           "expected": expected, "tolerance": tolerance}),
+                    output,
+                )
+                self.assertEqual(not_ok, not exact_ok)
+                self.assertAlmostEqual(not_score, 1.0 - exact_score)
+
+    def test_agrees_with_single_value_json_path_not_one_of(self):
+        for output, expected, tolerance in (
+            ('{"s": "ok"}', "failed", 0.0),
+            ('{"s": "failed"}', "failed", 0.0),
+            ('{"s": 42}', 42, 0.0),
+            ('{"s": 3.14159}', 3.14, 0.01),
+            ('{"s": 3.20}', 3.14, 0.01),
+            ("{not json", "failed", 0.0),
+            ('{"other": 1}', "failed", 0.0),
+        ):
+            with self.subTest(output=output, expected=expected):
+                bare_ok, _, bare_score = score_case(
+                    _case(self._spec(path="$.s", expected=expected,
+                                     tolerance=tolerance)),
+                    output,
+                )
+                one_ok, _, one_score = score_case(
+                    _case({"type": "json_path_not_one_of", "path": "$.s",
+                           "values": [expected], "tolerance": tolerance}),
+                    output,
+                )
+                self.assertEqual(bare_ok, one_ok)
+                self.assertAlmostEqual(bare_score, one_score)
+
+    def test_agrees_with_bare_not_exact_on_string(self):
+        for value, expected in (
+            ("ok", "failed"),
+            ("failed", "failed"),
+            ("failed please", "failed"),
+            ("", ""),
+            ("anything", ""),
+        ):
+            with self.subTest(value=value, expected=expected):
+                json_ok, _, json_score = score_case(
+                    _case(self._spec(path="$.s", expected=expected)),
+                    json.dumps({"s": value}),
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_exact", "expected": expected}),
+                    value,
+                )
+                self.assertEqual(json_ok, bare_ok)
+                self.assertAlmostEqual(json_score, bare_score)
+
+
 class TestJsonPathNumericScorer(unittest.TestCase):
     def test_in_range_passes(self):
         ok, detail, score = score_case(

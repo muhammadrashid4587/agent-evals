@@ -42,6 +42,8 @@ Design
       {"type": "contains_regex", "pattern": "^\\d+$"}
       {"type": "json_schema", "schema": {"name": "str", "age": "int"}}
       {"type": "json_path", "path": "$.result.total", "expected": 42}
+      {"type": "json_path_not_exact", "path": "$.result.status",
+       "expected": "failed"}
       {"type": "json_subset", "expected": {"status": "ok", "total": 42}}
       {"type": "json_equals", "expected": {"status": "ok", "total": 42}}
       {"type": "fuzzy", "expected": "hello world", "threshold": 0.8}
@@ -2798,6 +2800,59 @@ def score_json_path(
     if _values_equal(extracted, expected, float(tolerance)):
         return True, f"{path} == {expected!r}", 1.0
     return False, f"expected {path} == {expected!r}, got {extracted!r}", 0.0
+
+
+def score_json_path_not_exact(
+    output: str, path: str, expected: Any, tolerance: float = 0.0
+) -> tuple:
+    """Pass when the value at ``path`` in the output JSON is not ``expected``.
+
+    The not-exact counterpart of ``score_json_path``: where that
+    scorer checks that the value at a path equals an expected
+    value, this one checks that it does not — an agent that must
+    not return a forbidden status, a total that must not be a
+    canned placeholder, a verdict that must not read exactly
+    ``failed``. The comparison is the same equality ``json_path``
+    uses (numbers compare within an optional ``tolerance``; a
+    bool is never equal to an int), so a value of ``42`` matches
+    a forbidden ``42`` or ``42.0``, but a value of ``true`` never
+    matches a forbidden ``1``, and any JSON value can be
+    forbidden, including ``null``, a list, or an object (tolerance
+    applies to a top-level number at the path, as in
+    ``json_path``). The path is the same dotted language
+    ``json_path`` uses (optional ``$`` prefix, ``[n]`` array
+    indices), so ``$.result.status`` and ``items[0].state`` both
+    work. An output that is not valid JSON fails with a score of
+    0.0, and a missing key or index fails the same way — a value
+    that is not there is not evidence it differs from the
+    forbidden one, so this is not a bare negation of
+    ``json_path`` on those inputs. A missing ``path`` or
+    ``expected``, a malformed path, or a non-numeric, negative,
+    NaN, or infinite ``tolerance`` is a scorer error. The score
+    is all-or-nothing, like ``json_path``: 1.0 when the value
+    differs, 0.0 otherwise, so on a value that is present the
+    verdict negates ``json_path`` and the score complements it.
+    It agrees with a single-value ``json_path_not_one_of``, and a
+    string value scored the same way agrees with bare
+    ``not_exact`` on that string — those consistency checks are
+    pinned in the tests.
+    """
+    tolerance = _validate_tolerance(tolerance, "json_path_not_exact")
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if _values_equal(extracted, expected, tolerance):
+        return (
+            False,
+            f"expected {path} != {expected!r}, got {extracted!r}",
+            0.0,
+        )
+    return True, f"{path} != {expected!r}", 1.0
 
 
 def score_json_path_numeric(
@@ -6079,6 +6134,8 @@ SCORER_TYPES = (
      "output is valid JSON with the given shape"),
     ("json_path", {"path": "$.result.total", "expected": 42},
      "the value at the JSON path equals the expected value"),
+    ("json_path_not_exact", {"path": "$.result.status", "expected": "failed"},
+     "the value at the JSON path does not equal the expected value"),
     ("json_path_numeric", {"path": "$.result.score", "min": 80, "max": 100},
      "the number at the JSON path falls in a bounded range"),
     ("json_path_count", {"path": "$.items", "min": 2, "max": 5},
@@ -6605,6 +6662,19 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             str(spec["path"]),
             spec["expected"],
             float(spec.get("tolerance", 0.0)),
+        )
+    if kind == "json_path_not_exact":
+        if "path" not in spec:
+            raise ValueError("json_path_not_exact scorer requires a 'path'")
+        if "expected" not in spec:
+            raise ValueError(
+                "json_path_not_exact scorer requires an 'expected' value"
+            )
+        return score_json_path_not_exact(
+            output,
+            str(spec["path"]),
+            spec["expected"],
+            spec.get("tolerance", 0.0),
         )
     if kind == "json_path_numeric":
         minimum = _as_range_bound(spec, "min", kind)
