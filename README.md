@@ -15,10 +15,10 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and one scorers: exact match, not-exact match, substring, contains-all,
+- One hundred and two scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
-  not-exact value, JSON-path numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path existence, JSON-path not-existence, JSON-path
+  not-exact value, JSON-path numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
   regex-all, JSON-path not-regex-all, JSON-path not-regex-any, JSON-path one-of, JSON-path not-one-of, JSON-path
   starts-with, JSON-path ends-with, JSON-path fuzzy similarity, JSON-path levenshtein similarity, JSON-path word count, JSON-path
@@ -145,6 +145,7 @@ detail; the run continues with the remaining cases.
 | `json_path_count` | `{"path": "$.items", "min": 2, "max": 5}` | the number of items at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_not_count` | `{"path": "$.items", "min": 2, "max": 5}` | the number of items at the JSON path falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; invalid JSON, a missing path, or a scalar value fails) |
 | `json_path_length` | `{"path": "$.message", "min": 5, "max": 50}` | the length of the value at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
+| `json_path_not_length` | `{"path": "$.message", "min": 5, "max": 50}` | the length of the value at the JSON path falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; invalid JSON, a missing path, or a scalar value fails) |
 | `json_path_exists` | `{"path": "$.result.id"}` | the value at the JSON path exists (optional `"non_null": true` requires it not be null) |
 | `json_path_not_exists` | `{"path": "$.result.error"}` | the value at the JSON path does not exist (a present `null` still counts as present; invalid JSON fails) |
 | `json_path_regex` | `{"path": "$.result.id", "pattern": "^USR-\\d+$"}` | the string at the JSON path matches the regex (optional `"ignore_case": true`) |
@@ -205,12 +206,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and one with an example spec and a one-line
+prints all one hundred and two with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (101):
+# Scorers (102):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -219,6 +220,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_count                     {"type": "json_path_count", "path": "$.items", "min": 2, "max": 5}  the number of items at the JSON path falls in a bounded range
 #   json_path_not_count                 {"type": "json_path_not_count", "path": "$.items", "min": 2, "max": 5}  the number of items at the JSON path falls outside the bounded range
 #   json_path_length                    {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
+#   json_path_not_length                {"type": "json_path_not_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls outside the bounded range
 #   json_path_exists                    {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
 #   json_path_not_exists                {"type": "json_path_not_exists", "path": "$.result.error"}  the value at the JSON path does not exist
 #   json_path_regex                     {"type": "json_path_regex", "path": "$.result.id", "pattern": "^USR-\\d+$"}  the string at the JSON path matches the regex
@@ -471,6 +473,41 @@ scorer error. The same length scored the same way agrees with
 `json_path_count` on a list and with `length` on a bare string —
 2 items against a floor of 4 is 0.5 either way, and so is 2
 characters — both consistency checks are pinned in the tests.
+
+The `json_path_not_length` scorer is the outside-the-bounds
+counterpart of `json_path_length`: where that scorer checks that
+the length of the value at a path falls in `[min, max]`, this
+one checks that it does not — a summary that must come in either
+terse or thorough rather than mid-length, a title that must not
+settle into a set size band, a result list that must hold either
+very few items or many. The length is the character count for a
+string, the item count for a list, or the key count for an
+object, like `json_path_length`, so a string of three
+characters, a list of three, and a dict of three keys are all a
+length of 3. It uses the same path language, so `$.message` and
+`results[0].title` both work. It passes when the length falls
+below `min` or above `max`; at least one bound is required, and
+a missing bound is unbounded on that side, so `{"min": 5}`
+passes only below five and `{"max": 50}` passes only above
+fifty, and bounds are non-negative integers because a length is
+a whole number. A `min` of 0 always fails on a measurable value,
+because `json_path_length` passes it for every length: no
+length can fall below zero. The score is all-or-nothing,
+complementing `json_path_length` on a measurable value: 1.0 when
+the length falls outside the band, 0.0 when it falls inside,
+where `json_path_length` gives partial credit on the approach to
+the band. An output that is not valid JSON fails with a score of
+0.0 rather than passing, a missing key or index fails the same
+way, and a value at the path that is not a string, a list, or an
+object — a number, a bool, null — fails too, because a scalar
+has no length to measure; on those inputs this is not a bare
+negation of `json_path_length`, which also fails them. A missing
+`path`, a malformed path, a non-integer or negative bound, `min`
+above `max`, or neither bound given is a scorer error. On a
+measurable value the pass verdict negates `json_path_length` on
+the same path and bounds, and the same length scored the same
+way agrees with `json_path_not_count` on a container — both
+consistency checks are pinned in the tests.
 
 The `json_path_exists` scorer is the existence counterpart of
 `json_path`: where that scorer checks that the value at a path
@@ -5465,7 +5502,7 @@ make demo    # run both example suites through the CLI
   rejected as a scorer error, and negation consistency
   checks against `json_path_count` pinned in tests.~~
   (done in v1.35.0)
-- `json_path_not_length` scorer: the outside-the-bounds
+- ~~`json_path_not_length` scorer: the outside-the-bounds
   counterpart of `json_path_length` — it checks that the
   length of the value at the JSON path (string characters,
   array length, or object key count) falls outside the
@@ -5477,4 +5514,14 @@ make demo    # run both example suites through the CLI
   non-integer or negative bound, `min` above `max`, or
   neither bound given rejected as a scorer error, and
   negation consistency checks against `json_path_length`
-  pinned in tests.
+  pinned in tests.~~
+  (done in v1.36.0)
+- `not_length` scorer: the outside-the-bounds counterpart of
+  `length` on the bare output — it checks that the output
+  length in characters falls outside the bounded range (below
+  `min_length` or above `max_length`), all-or-nothing scoring
+  complementing `length` (where that scorer gives partial
+  credit inside the approach to the band), a non-integer or
+  negative bound, `min_length` above `max_length`, or neither
+  bound given rejected as a scorer error, and negation
+  consistency checks against `length` pinned in tests.
