@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- Eighty-five scorers: exact match, not-exact match, substring, contains-all,
+- Eighty-six scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-contains, count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, regex-count,
   contains-regex, JSON-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path count, JSON-path length, JSON-path existence, JSON-path not-existence, JSON-path
@@ -25,7 +25,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   unique words, JSON-path sentence count, JSON-path average sentence
   length, JSON-path sentence length variance, JSON-path average
   word length, JSON-path word length variance, JSON-path readability, JSON-path syllable count, JSON-path type-token ratio, JSON-path hapax ratio, JSON-path stopword ratio, JSON-path
-  content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path contains-all, JSON-path contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
+  content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path contains-all, JSON-path contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
   length range,
   numeric range, numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
@@ -173,6 +173,7 @@ detail; the run continues with the remaining cases.
 | `json_path_not_levenshtein` | `{"path": "$.message", "expected": "hello world", "threshold": 0.8}` | the string at the JSON path is not close to the expected string by edit distance (similarity `1 - distance / max_len` below `threshold`, default 0.8; score complements `json_path_levenshtein`; optional `"ignore_case": true`) |
 | `json_subset` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON contains every expected field with a matching value; extra fields are ignored (optional `tolerance` for numbers) |
 | `json_equals` | `{"expected": {"status": "ok", "total": 42}}` | the output JSON is deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers) |
+| `json_not_equals` | `{"expected": {"status": "failed"}}` | the output JSON is not deeply equal to the expected value (optional `ignore_order` to compare arrays as multisets, optional `tolerance` for numbers; invalid JSON fails) |
 | `fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is similar enough to the expected string (SequenceMatcher ratio at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
 | `not_fuzzy` | `{"expected": "hello world", "threshold": 0.8}` | the output is not similar to the expected string (SequenceMatcher ratio below `threshold`, default 0.8; score complements `fuzzy`; optional `"ignore_case": true` for a case-insensitive comparison) |
 | `levenshtein` | `{"expected": "hello world", "threshold": 0.8}` | the output is close enough to the expected string by edit distance (similarity `1 - distance / max_len` at or above `threshold`, default 0.8; optional `"ignore_case": true` for a case-insensitive comparison) |
@@ -189,12 +190,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all eighty-five with an example spec and a one-line
+prints all eighty-six with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (85):
+# Scorers (86):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -1610,6 +1611,31 @@ is a scorer error, as is a missing `expected`, a non-boolean
 `ignore_order`, or a non-numeric or negative `tolerance`.
 The score is all-or-nothing, like `exact`: 1.0 on a pass, 0.0 on a
 fail.
+
+The `json_not_equals` scorer is the not-equality counterpart of
+`json_equals`: where that scorer checks that the whole output JSON
+equals an expected value, this one checks that it does not — a
+response that must not be exactly a canned error object, a payload
+that must not echo a forbidden placeholder verbatim, a result that
+must differ from a known-bad answer. The comparison is the same
+deep equality `json_equals` uses: object key order does not
+matter, extra keys make the values differ, lists compare pairwise
+by position unless `"ignore_order": true` compares them as
+multisets (nested arrays too, duplicates included), numbers
+compare numerically, so `1` equals `1.0`, or within an optional
+`"tolerance"`, recursively, and `bool` is never accepted as
+`int`, so `true` does not equal `1` and `1` does not equal `"1"`.
+An output that is not valid JSON fails rather than passing:
+unparseable output is not evidence it differs from the forbidden
+value, so this is not a bare negation of `json_equals` on that
+input. A missing `expected`, an `expected` value that is not
+valid strict JSON (not serialisable, or containing NaN/Infinity),
+a non-boolean `ignore_order`, or a non-numeric, negative, NaN, or
+infinite `tolerance` is a scorer error. The score is
+all-or-nothing like `json_equals`: 1.0 when the values differ,
+0.0 otherwise, so on valid JSON the verdict negates `json_equals`
+and the score complements it — that consistency check is pinned
+in the tests.
 
 The `fuzzy` scorer is for output that should be close to an
 expected string without matching it exactly — a rephrased answer,
@@ -4745,7 +4771,7 @@ make demo    # run both example suites through the CLI
   failing rather than passing, a missing `path` or malformed
   path rejected as a scorer error, and negation consistency
   checks against `json_path_exists` pinned in tests.~~ (done in v1.19.0)
-- `json_not_equals` scorer: the not-equality counterpart of
+- ~~`json_not_equals` scorer: the not-equality counterpart of
   `json_equals` — it checks that the output JSON is not deeply
   equal to the listed `expected` value, with the same optional
   `ignore_order` and `tolerance` handling as `json_equals`,
@@ -4753,4 +4779,13 @@ make demo    # run both example suites through the CLI
   JSON, invalid JSON failing rather than passing, a missing
   `expected` or an invalid option rejected as a scorer error,
   and negation consistency checks against `json_equals` pinned
-  in tests.
+  in tests.~~ (done in v1.20.0)
+- `json_not_subset` scorer: the not-subset counterpart of
+  `json_subset` — it checks that the output JSON does not
+  contain every expected field with a matching value, with the
+  same optional `tolerance` handling as `json_subset`,
+  all-or-nothing scoring complementing `json_subset` on valid
+  JSON, invalid JSON failing rather than passing, a missing or
+  non-object `expected` or an invalid `tolerance` rejected as a
+  scorer error, and negation consistency checks against
+  `json_subset` pinned in tests.

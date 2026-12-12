@@ -20292,6 +20292,278 @@ class TestJsonEqualsScorer(unittest.TestCase):
         self.assertEqual(report.results[0].score, 1.0)
 
 
+
+class TestJsonNotEqualsScorer(unittest.TestCase):
+    def test_different_object_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_not_equals",
+                   "expected": {"status": "failed"}}),
+            '{"status": "ok", "total": 42}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("JSON values are not equal", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_equal_object_fails_regardless_of_key_order(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_not_equals",
+                   "expected": {"a": 1, "b": 2}}),
+            '{"b": 2, "a": 1}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("expected JSON not to equal", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_extra_key_differs_and_passes(self):
+        # Full equality, unlike json_subset: an extra key means the
+        # output is not the forbidden object.
+        ok, _, score = score_case(
+            _case({"type": "json_not_equals",
+                   "expected": {"status": "failed"}}),
+            '{"status": "failed", "request_id": "abc"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_key_differs_and_passes(self):
+        ok, _, _ = score_case(
+            _case({"type": "json_not_equals",
+                   "expected": {"status": "failed", "total": 42}}),
+            '{"status": "failed"}',
+        )
+        self.assertTrue(ok)
+
+    def test_nested_mismatch_passes_and_nested_equal_fails(self):
+        spec = {"type": "json_not_equals",
+                "expected": {"result": {"total": 42, "items": [1, 2]}}}
+        ok, _, _ = score_case(
+            _case(spec), '{"result": {"total": 43, "items": [1, 2]}}')
+        self.assertTrue(ok)
+        ok, _, score = score_case(
+            _case(spec), '{"result": {"items": [1, 2], "total": 42}}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_int_and_float_are_equal(self):
+        ok, _, score = score_case(
+            _case({"type": "json_not_equals", "expected": 1}), "1.0")
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_type_strictness(self):
+        for expected, output in [(1, '"1"'), (True, "1"), (1, "true"),
+                                 (None, "false"), ("hello", '"Hello"')]:
+            ok, _, score = score_case(
+                _case({"type": "json_not_equals", "expected": expected}),
+                output,
+            )
+            self.assertTrue(ok, (expected, output))
+            self.assertEqual(score, 1.0)
+
+    def test_scalar_equal_fails(self):
+        for expected, output in [("hello", '"hello"'), (None, "null"),
+                                 (42, "42"), (True, "true")]:
+            ok, _, score = score_case(
+                _case({"type": "json_not_equals", "expected": expected}),
+                output,
+            )
+            self.assertFalse(ok, (expected, output))
+            self.assertEqual(score, 0.0)
+
+    def test_list_order_matters_by_default(self):
+        ok, _, _ = score_case(
+            _case({"type": "json_not_equals", "expected": [1, 2, 3]}),
+            "[3, 2, 1]",
+        )
+        self.assertTrue(ok)
+
+    def test_ignore_order_reordered_arrays_are_equal(self):
+        ok, _, score = score_case(
+            _case({"type": "json_not_equals", "expected": [1, 2, 3],
+                   "ignore_order": True}),
+            "[3, 1, 2]",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_order_is_still_a_multiset(self):
+        ok, _, _ = score_case(
+            _case({"type": "json_not_equals", "expected": [1, 1, 2],
+                   "ignore_order": True}),
+            "[1, 2, 2]",
+        )
+        self.assertTrue(ok)
+
+    def test_ignore_order_covers_nested_arrays(self):
+        ok, _, score = score_case(
+            _case({"type": "json_not_equals",
+                   "expected": {"tags": ["b", "a"]},
+                   "ignore_order": True}),
+            '{"tags": ["a", "b"]}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_order_non_bool_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_not_equals", "expected": [1],
+                       "ignore_order": "yes"}),
+                "[2]",
+            )
+
+    def test_invalid_json_output_fails_rather_than_passing(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_not_equals", "expected": {"a": 1}}),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_expected_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_not_equals"}), "{}")
+
+    def test_non_serialisable_and_nan_expected_raise(self):
+        for expected in [{1, 2}, float("nan"), float("inf")]:
+            with self.assertRaises(ValueError):
+                score_case(
+                    _case({"type": "json_not_equals",
+                           "expected": expected}),
+                    "null",
+                )
+
+    def test_tolerance_within_is_equal_and_fails(self):
+        ok, _, score = score_case(
+            _case({"type": "json_not_equals", "expected": 3.14159,
+                   "tolerance": 0.001}),
+            "3.141",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_tolerance_outside_differs_and_passes(self):
+        ok, _, score = score_case(
+            _case({"type": "json_not_equals", "expected": 3.14159,
+                   "tolerance": 0.001}),
+            "3.14",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_tolerance_applies_to_nested_numbers(self):
+        spec = {"type": "json_not_equals",
+                "expected": {"result": {"total": 42.0,
+                                        "items": [1.5, 2.5]}},
+                "tolerance": 0.1}
+        ok, _, _ = score_case(
+            _case(spec),
+            '{"result": {"total": 42.05, "items": [1.55, 2.45]}}')
+        self.assertFalse(ok)
+        ok, _, _ = score_case(
+            _case(spec),
+            '{"result": {"total": 42.2, "items": [1.5, 2.5]}}')
+        self.assertTrue(ok)
+
+    def test_tolerance_zero_is_exact(self):
+        spec = {"type": "json_not_equals", "expected": 1.5,
+                "tolerance": 0}
+        ok, _, _ = score_case(_case(spec), "1.5")
+        self.assertFalse(ok)
+        ok, _, _ = score_case(_case(spec), "1.5000001")
+        self.assertTrue(ok)
+
+    def test_tolerance_does_not_loosen_non_numbers(self):
+        ok, _, _ = score_case(
+            _case({"type": "json_not_equals",
+                   "expected": {"a": "x", "b": True},
+                   "tolerance": 10}),
+            '{"a": "y", "b": 1}',
+        )
+        self.assertTrue(ok)
+
+    def test_tolerance_with_ignore_order(self):
+        # Including the greedy-pairing trap from json_equals: 1.1
+        # must be free to match 1.2, not consumed by 1.0, so this
+        # output is equal within tolerance and fails.
+        spec = {"type": "json_not_equals", "expected": [1.0, 1.2],
+                "ignore_order": True, "tolerance": 0.15}
+        ok, _, score = score_case(_case(spec), "[1.1, 1.0]")
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(_case(spec), "[1.1, 1.5]")
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_invalid_tolerance_raises(self):
+        for tolerance in [-0.5, "0.5", True, float("nan"),
+                          float("inf")]:
+            with self.assertRaises(ValueError):
+                score_case(
+                    _case({"type": "json_not_equals", "expected": 1,
+                           "tolerance": tolerance}),
+                    "2",
+                )
+
+    def test_negates_json_equals_on_valid_json(self):
+        cases = [
+            ({"expected": {"status": "ok", "total": 42}},
+             '{"status": "ok", "total": 42}'),
+            ({"expected": {"status": "ok", "total": 42}},
+             '{"status": "ok", "total": 43}'),
+            ({"expected": {"status": "ok"}},
+             '{"status": "ok", "extra": true}'),
+            ({"expected": [1, 2, 3]}, "[3, 2, 1]"),
+            ({"expected": [1, 2, 3], "ignore_order": True},
+             "[3, 2, 1]"),
+            ({"expected": 1}, "true"),
+            ({"expected": 1}, "1.0"),
+            ({"expected": None}, "null"),
+            ({"expected": 3.14159, "tolerance": 0.001}, "3.141"),
+            ({"expected": 3.14159, "tolerance": 0.001}, "3.14"),
+            ({"expected": [1.0, 1.2], "ignore_order": True,
+              "tolerance": 0.15}, "[1.1, 1.0]"),
+        ]
+        for spec, output in cases:
+            eq_ok, _, eq_score = score_case(
+                _case({"type": "json_equals", **spec}), output)
+            ne_ok, _, ne_score = score_case(
+                _case({"type": "json_not_equals", **spec}), output)
+            self.assertEqual(ne_ok, not eq_ok, (spec, output))
+            self.assertEqual(ne_score, 1.0 - eq_score, (spec, output))
+
+    def test_invalid_json_fails_both_equals_scorers(self):
+        for kind in ["json_equals", "json_not_equals"]:
+            ok, _, score = score_case(
+                _case({"type": kind, "expected": {"a": 1}}),
+                "{not json",
+            )
+            self.assertFalse(ok, kind)
+            self.assertEqual(score, 0.0, kind)
+
+    def test_flows_through_suite_json(self):
+        suite = Suite.from_dict(
+            {
+                "name": "json-not-equals-demo",
+                "cases": [
+                    {
+                        "id": "not-failed",
+                        "prompt": "Return the status object.",
+                        "scorer": {
+                            "type": "json_not_equals",
+                            "expected": {"status": "failed"},
+                        },
+                    }
+                ],
+            }
+        )
+        report = run_suite(
+            suite, lambda prompt: '{"status": "ok", "total": 42}')
+        self.assertEqual(report.passed, 1)
+        self.assertEqual(report.results[0].score, 1.0)
+
+
 class TestIgnoreCaseScorers(unittest.TestCase):
     def test_contains_matches_other_case(self):
         ok, _, _ = score_case(

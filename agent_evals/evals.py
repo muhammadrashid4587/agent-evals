@@ -47,6 +47,7 @@ Design
       {"type": "json_path_not_exists", "path": "$.result.error"}
       {"type": "json_subset", "expected": {"status": "ok", "total": 42}}
       {"type": "json_equals", "expected": {"status": "ok", "total": 42}}
+      {"type": "json_not_equals", "expected": {"status": "failed"}}
       {"type": "fuzzy", "expected": "hello world", "threshold": 0.8}
       {"type": "not_fuzzy", "expected": "hello world", "threshold": 0.8}
       {"type": "levenshtein", "expected": "hello world", "threshold": 0.8}
@@ -5828,6 +5829,62 @@ def score_json_equals(
     return False, f"expected {expected!r}, got {value!r}", 0.0
 
 
+def score_json_not_equals(
+    output: str,
+    expected: Any,
+    ignore_order: bool = False,
+    tolerance: float = 0.0,
+) -> tuple:
+    """Pass when the output JSON is not deeply equal to ``expected``.
+
+    The not-equality counterpart of ``score_json_equals``: where
+    that scorer checks that the whole output JSON equals an
+    expected value, this one checks that it does not — a response
+    that must not be exactly a canned error object, a payload
+    that must not echo a forbidden placeholder verbatim, a result
+    that must differ from a known-bad answer. The comparison is
+    the same deep equality ``json_equals`` uses: object key order
+    does not matter, extra keys make the values differ, lists
+    compare pairwise by position unless ``ignore_order`` compares
+    them as multisets (nested arrays too, duplicates included),
+    numbers compare numerically (``1`` equals ``1.0``) or within
+    an optional ``tolerance``, recursively, and ``bool`` is never
+    accepted as ``int``, so ``true`` does not equal ``1`` and
+    ``1`` does not equal ``"1"``. An output that is not valid
+    JSON fails with a score of 0.0 rather than passing —
+    unparseable output is not evidence it differs from the
+    forbidden value, so this is not a bare negation of
+    ``json_equals`` on that input. A missing ``expected``, an
+    ``expected`` that is not valid strict JSON (not serialisable,
+    or containing NaN/Infinity), a non-boolean ``ignore_order``,
+    or a non-numeric, negative, NaN, or infinite ``tolerance``
+    is a scorer error. The score is all-or-nothing, like
+    ``json_equals``: 1.0 when the values differ, 0.0 otherwise,
+    so on valid JSON the verdict negates ``json_equals`` and the
+    score complements it — that consistency check is pinned in
+    the tests.
+    """
+    tolerance = _validate_tolerance(tolerance, "json_not_equals")
+    try:
+        json.dumps(expected, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "json_not_equals scorer requires an 'expected' value that is "
+            f"valid JSON: {exc}"
+        ) from exc
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    if _json_values_equal(value, expected, ignore_order, tolerance):
+        return (
+            False,
+            f"expected JSON not to equal {expected!r}, got {value!r}",
+            0.0,
+        )
+    return True, "JSON values are not equal", 1.0
+
+
 def score_numeric(output: str, expected: float, tolerance: float = 0.0) -> tuple:
     """Pass when the first number in the output is within ``tolerance`` of
     ``expected``. The number may be embedded in surrounding text."""
@@ -6258,6 +6315,8 @@ SCORER_TYPES = (
      "the output JSON contains every expected field with a matching value"),
     ("json_equals", {"expected": {"status": "ok", "total": 42}},
      "the output JSON is deeply equal to the expected value"),
+    ("json_not_equals", {"expected": {"status": "failed"}},
+     "the output JSON is not deeply equal to the expected value"),
     ("fuzzy", {"expected": "hello world", "threshold": 0.8},
      "the output is similar enough to the expected string"),
     ("not_fuzzy", {"expected": "hello world", "threshold": 0.8},
@@ -7360,6 +7419,17 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         if "expected" not in spec:
             raise ValueError("json_equals scorer requires an 'expected' value")
         return score_json_equals(
+            output,
+            spec["expected"],
+            _as_bool_option(spec, "ignore_order", kind),
+            spec.get("tolerance", 0.0),
+        )
+    if kind == "json_not_equals":
+        if "expected" not in spec:
+            raise ValueError(
+                "json_not_equals scorer requires an 'expected' value"
+            )
+        return score_json_not_equals(
             output,
             spec["expected"],
             _as_bool_option(spec, "ignore_order", kind),
