@@ -26318,6 +26318,263 @@ class TestNumericScorer(unittest.TestCase):
         self.assertFalse(ok)
 
 
+class TestNotNumericScorer(unittest.TestCase):
+    def test_outside_tolerance_above_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_numeric", "expected": 3.333,
+                   "tolerance": 0.001}),
+            "3.5",
+        )
+        self.assertTrue(ok)
+        self.assertIn("outside 3.333 ± 0.001", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_outside_tolerance_below_passes(self):
+        ok, _, score = score_case(
+            _case({"type": "not_numeric", "expected": 42,
+                   "tolerance": 0.5}),
+            "41",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_within_tolerance_fails_with_zero(self):
+        # All-or-nothing: inside the tolerance scores 0.0
+        # however close to its edge the value sits.
+        ok, detail, score = score_case(
+            _case({"type": "not_numeric", "expected": 3.333,
+                   "tolerance": 0.001}),
+            "3.3333",
+        )
+        self.assertFalse(ok)
+        self.assertIn("expected outside 3.333 ± 0.001", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_exactly_at_tolerance_boundary_fails(self):
+        # Exactly tolerance away is within tolerance for
+        # numeric, so it fails here on both sides.
+        for output in ("42.5", "41.5"):
+            ok, _, score = score_case(
+                _case({"type": "not_numeric", "expected": 42,
+                       "tolerance": 0.5}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_just_outside_boundary_passes(self):
+        for output in ("42.6", "41.4"):
+            ok, _, score = score_case(
+                _case({"type": "not_numeric", "expected": 42,
+                       "tolerance": 0.5}),
+                output,
+            )
+            self.assertTrue(ok, output)
+            self.assertEqual(score, 1.0, output)
+
+    def test_zero_tolerance_passes_any_other_number(self):
+        ok, _, score = score_case(
+            _case({"type": "not_numeric", "expected": 42,
+                   "tolerance": 0}),
+            "43",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_numeric", "expected": 42,
+                   "tolerance": 0}),
+            "42",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_tolerance_defaults_to_zero(self):
+        ok, _, _ = score_case(
+            _case({"type": "not_numeric", "expected": 42}), "43"
+        )
+        self.assertTrue(ok)
+        ok, _, _ = score_case(
+            _case({"type": "not_numeric", "expected": 42}), "42"
+        )
+        self.assertFalse(ok)
+
+    def test_negative_expected(self):
+        ok, _, score = score_case(
+            _case({"type": "not_numeric", "expected": -10,
+                   "tolerance": 1}),
+            "0",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_numeric", "expected": -10,
+                   "tolerance": 1}),
+            "-10.5",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_number_embedded_in_text(self):
+        ok, _, _ = score_case(
+            _case({"type": "not_numeric", "expected": 0,
+                   "tolerance": 0.001}),
+            "The answer is 42.",
+        )
+        self.assertTrue(ok)
+        # Only the first number counts, like numeric.
+        ok, _, _ = score_case(
+            _case({"type": "not_numeric", "expected": 42,
+                   "tolerance": 0}),
+            "42 out of 100",
+        )
+        self.assertFalse(ok)
+
+    def test_float_and_scientific_notation(self):
+        ok, _, _ = score_case(
+            _case({"type": "not_numeric", "expected": 0.5,
+                   "tolerance": 0.1}),
+            "1.5",
+        )
+        self.assertTrue(ok)
+        ok, _, _ = score_case(
+            _case({"type": "not_numeric", "expected": 0.5,
+                   "tolerance": 0.1}),
+            "5e-1",
+        )
+        self.assertFalse(ok)
+
+    def test_no_number_fails_with_zero(self):
+        # No value to place outside the tolerance: fails rather
+        # than passing, exactly like numeric.
+        ok, detail, score = score_case(
+            _case({"type": "not_numeric", "expected": 42,
+                   "tolerance": 0}),
+            "no digits here",
+        )
+        self.assertFalse(ok)
+        self.assertIn("no number in output", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_expected_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_numeric", "tolerance": 0.1}),
+                "42",
+            )
+
+    def test_non_numeric_expected_raises(self):
+        for expected in ("42", True, None, [42]):
+            with self.assertRaises(ValueError, msg=repr(expected)):
+                score_case(
+                    _case({"type": "not_numeric",
+                           "expected": expected}),
+                    "42",
+                )
+
+    def test_nan_and_infinite_expected_raise(self):
+        for expected in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError, msg=repr(expected)):
+                score_case(
+                    _case({"type": "not_numeric",
+                           "expected": expected}),
+                    "42",
+                )
+
+    def test_negative_tolerance_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_numeric", "expected": 42,
+                       "tolerance": -1}),
+                "43",
+            )
+
+    def test_non_numeric_tolerance_raises(self):
+        for tolerance in ("0.1", True, None):
+            with self.assertRaises(ValueError, msg=repr(tolerance)):
+                score_case(
+                    _case({"type": "not_numeric", "expected": 42,
+                           "tolerance": tolerance}),
+                    "43",
+                )
+
+    def test_nan_and_infinite_tolerance_raise(self):
+        for tolerance in (float("nan"), float("inf")):
+            with self.assertRaises(ValueError, msg=repr(tolerance)):
+                score_case(
+                    _case({"type": "not_numeric", "expected": 42,
+                           "tolerance": tolerance}),
+                    "43",
+                )
+
+    def test_negates_numeric(self):
+        # The pass verdict negates numeric on the same expected
+        # value and tolerance whenever the output carries a
+        # number, and the all-or-nothing score complements it.
+        # An output with no number fails both, so it is pinned
+        # separately above.
+        specs = (
+            {"expected": 42, "tolerance": 0},
+            {"expected": 42, "tolerance": 0.5},
+            {"expected": 0, "tolerance": 0.001},
+            {"expected": -10, "tolerance": 1},
+            {"expected": 3.333, "tolerance": 0.001},
+            {"expected": 0.5, "tolerance": 0.1},
+        )
+        outputs = (
+            "-100",
+            "-11",
+            "-10.5",
+            "-9",
+            "0",
+            "0.5",
+            "1.5",
+            "3.3333",
+            "3.5",
+            "41.4",
+            "41.5",
+            "42",
+            "42.5",
+            "42.6",
+            "100",
+            "The answer is 42.",
+        )
+        for spec in specs:
+            for output in outputs:
+                numeric = score_case(
+                    _case({"type": "numeric", **spec}), output
+                )
+                negated = score_case(
+                    _case({"type": "not_numeric", **spec}), output
+                )
+                self.assertEqual(
+                    negated[0], not numeric[0], (spec, output)
+                )
+                self.assertEqual(
+                    negated[2], 1.0 - numeric[2], (spec, output)
+                )
+
+    def test_flows_through_suite_json(self):
+        suite = Suite.from_dict(
+            {
+                "name": "not-numeric-demo",
+                "cases": [
+                    {
+                        "id": "moved",
+                        "prompt": "Give a nonzero measurement.",
+                        "scorer": {
+                            "type": "not_numeric",
+                            "expected": 0,
+                            "tolerance": 0.001,
+                        },
+                    }
+                ],
+            }
+        )
+        report = run_suite(suite, lambda prompt: "42")
+        self.assertEqual(report.passed, 1)
+        self.assertEqual(report.results[0].score, 1.0)
+
+
 class TestUnknownScorer(unittest.TestCase):
     def test_unknown_type_raises(self):
         with self.assertRaises(ValueError):

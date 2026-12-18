@@ -73,6 +73,7 @@ Design
       {"type": "levenshtein", "expected": "hello world", "threshold": 0.8}
       {"type": "not_levenshtein", "expected": "hello world", "threshold": 0.8}
       {"type": "numeric", "expected": 3.14159, "tolerance": 0.001}
+      {"type": "not_numeric", "expected": 0, "tolerance": 0.001}
       {"type": "judge", "judge": "stub", "rubric": {"criteria": [...]}}
 
 * A case may carry a ``weight`` (default 1.0): how much of the suite's
@@ -7127,6 +7128,65 @@ def score_numeric(output: str, expected: float, tolerance: float = 0.0) -> tuple
     return ok, detail, 1.0 if ok else 0.0
 
 
+def score_not_numeric(
+    output: str, expected: float, tolerance: float = 0.0
+) -> tuple:
+    """Pass when the first number in the output falls outside
+    ``tolerance`` of ``expected``.
+
+    The outside-the-tolerance counterpart of ``score_numeric``:
+    where that scorer checks that a value lands within a
+    tolerance of an expected number, this one checks that it
+    does not — a measurement that must differ from a forbidden
+    zero, a score that must move away from a stale value, a
+    probability that must not sit at the coin-flip point. The
+    number is parsed the same way ``numeric`` parses it (the
+    first number in the output, which may be embedded in
+    surrounding text), and an output with no number fails with
+    0.0 rather than passing: there is no value to place outside
+    the tolerance. A value exactly ``tolerance`` away fails,
+    exactly where ``numeric`` passes it, and a tolerance of 0
+    passes every number except ``expected`` itself. The score
+    is all-or-nothing, like ``numeric``, so it complements
+    ``numeric`` on the same output: 1.0 when the difference
+    exceeds the tolerance, 0.0 when it does not. A missing or
+    non-numeric ``expected`` (a bool, a string, NaN, or
+    infinity included), or a non-numeric, negative, NaN, or
+    infinite ``tolerance``, is a scorer error. The pass verdict
+    negates ``numeric`` on the same expected value and
+    tolerance whenever the output carries a number — that
+    consistency check is pinned in the tests.
+    """
+    tolerance = _validate_tolerance(tolerance, "not_numeric")
+    if (
+        isinstance(expected, bool)
+        or not isinstance(expected, (int, float))
+        or not math.isfinite(float(expected))
+    ):
+        raise ValueError(
+            "not_numeric scorer requires a numeric 'expected', "
+            f"got {expected!r}"
+        )
+    expected = float(expected)
+    match = _NUMBER_RE.search(output)
+    if match is None:
+        return False, "no number in output", 0.0
+    got = float(match.group(0))
+    diff = abs(got - expected)
+    if diff > tolerance:
+        return (
+            True,
+            f"got {got} outside {expected} ± {tolerance} (diff {diff})",
+            1.0,
+        )
+    return (
+        False,
+        f"expected outside {expected} ± {tolerance}, "
+        f"got {got} (diff {diff})",
+        0.0,
+    )
+
+
 def score_fuzzy(
     output: str, expected: str, threshold: float = 0.8, ignore_case: bool = False
 ) -> tuple:
@@ -7604,6 +7664,8 @@ SCORER_TYPES = (
      "the first number in the output falls outside the range"),
     ("numeric", {"expected": 3.333, "tolerance": 0.001},
      "the first number in the output is within tolerance of expected"),
+    ("not_numeric", {"expected": 0, "tolerance": 0.001},
+     "the first number in the output is outside tolerance of expected"),
     ("judge", {"judge": "stub", "rubric": {"criteria": [
         {"name": "mentions hello", "must_mention": ["hello"]}]}},
      "a judge scores the output against a rubric"),
@@ -8950,6 +9012,14 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     if kind == "numeric":
         return score_numeric(
             output, float(spec["expected"]), float(spec.get("tolerance", 0.0))
+        )
+    if kind == "not_numeric":
+        if "expected" not in spec:
+            raise ValueError(
+                "not_numeric scorer requires an 'expected' value"
+            )
+        return score_not_numeric(
+            output, spec["expected"], spec.get("tolerance", 0.0)
         )
     if kind == "fuzzy":
         if "expected" not in spec:

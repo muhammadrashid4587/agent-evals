@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and four scorers: exact match, not-exact match, substring, contains-all,
+- One hundred and five scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
@@ -27,7 +27,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   word length, JSON-path word length variance, JSON-path readability, JSON-path syllable count, JSON-path type-token ratio, JSON-path hapax ratio, JSON-path stopword ratio, JSON-path
   content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path not-keyword-order, JSON-path contains-all, JSON-path not-contains-all, JSON-path contains-any, JSON-path not-contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON not-subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
   length range, not-length range,
-  numeric range, not-numeric range, numeric tolerance, and a judge scorer that scores
+  numeric range, not-numeric range, numeric tolerance, not-numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
   deterministic built-in stub judge by default; bring your own LLM
   judge as a callable or an HTTP endpoint).
@@ -205,15 +205,16 @@ detail; the run continues with the remaining cases.
 | `range` | `{"min": 0, "max": 100}` | the first number in the output falls in the range (at least one bound required; optional `"tolerance"` widens the accepted band) |
 | `not_range` | `{"min": 0, "max": 100}` | the first number in the output falls outside the range (below `min` or above `max`; at least one bound required; all-or-nothing; no number in the output fails; optional `"tolerance"` widens the band it must fall outside) |
 | `numeric` | `{"expected": 3.333, "tolerance": 0.001}` | the first number in the output is within tolerance of expected |
+| `not_numeric` | `{"expected": 0, "tolerance": 0.001}` | the first number in the output is outside tolerance of expected (all-or-nothing; score complements `numeric`; no number in the output fails) |
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and four with an example spec and a one-line
+prints all one hundred and five with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (104):
+# Scorers (105):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -280,6 +281,7 @@ python -m agent_evals.cli --list-scorers
 #   not_count                           {"type": "not_count", "substring": "step", "min": 2, "max": 3}  output contains the substring a number of times outside the bounded range
 #   not_length                          {"type": "not_length", "min_length": 10, "max_length": 100}  the output's length falls outside the range
 #   not_range                           {"type": "not_range", "min": 0, "max": 100}  the first number in the output falls outside the range
+#   not_numeric                         {"type": "not_numeric", "expected": 0, "tolerance": 0.001}  the first number in the output is outside tolerance of expected
 #   not_regex_count                     {"type": "not_regex_count", "pattern": "\\d+", "min": 2, "max": 3}  the regex matches a number of times outside the bounded range
 #   judge                               {"type": "judge", "judge": "stub", "rubric": {"criteria": [{"name": "mentions hello", "must_mention": ["hello"]}]}}  a judge scores the output against a rubric
 ```
@@ -3064,6 +3066,29 @@ negates `range` on the same bounds and tolerance whenever the
 output carries a number — that consistency check is pinned in
 the tests.
 
+The `not_numeric` scorer is the outside-the-tolerance
+counterpart of `numeric`: where that scorer checks that a value
+lands within a tolerance of an expected number, this one checks
+that it does not — a measurement that must differ from a
+forbidden zero, a score that must move away from a stale value, a
+probability that must not sit at the coin-flip point. It passes
+when the first number in the output differs from `expected` by
+more than `tolerance` (default 0, so every number except
+`expected` itself passes); a value exactly `tolerance` away
+fails, exactly where `numeric` passes it. The number is parsed
+the same way `numeric` parses it (the first number in the
+output, which may be embedded in surrounding text), and an
+output with no number fails with 0.0 rather than passing: there
+is no value to place outside the tolerance. The score is
+all-or-nothing, like `numeric`, so it complements `numeric` on
+the same output: 1.0 when the difference exceeds the tolerance,
+0.0 when it does not. A missing or non-numeric `expected` (a
+bool, a string, NaN, or infinity included), or a non-numeric,
+negative, NaN, or infinite `tolerance`, is a scorer error. The
+pass verdict negates `numeric` on the same expected value and
+tolerance whenever the output carries a number — that
+consistency check is pinned in the tests.
+
 The `contains_regex` scorer is the strict counterpart of
 `regex`: it passes when the regex matches anywhere in the output,
 like `regex`, but the `pattern` must be a string — a non-string
@@ -5601,7 +5626,7 @@ make demo    # run both example suites through the CLI
   and negation consistency checks against `range` pinned in
   tests.~~
   (done in v1.38.0)
-- `not_numeric` scorer: the outside-the-tolerance counterpart
+- ~~`not_numeric` scorer: the outside-the-tolerance counterpart
   of `numeric` on the bare output — it checks that the first
   number in the output falls outside `tolerance` of
   `expected`, all-or-nothing scoring complementing `numeric`
@@ -5610,4 +5635,19 @@ make demo    # run both example suites through the CLI
   a missing or non-numeric
   `expected`, or a non-numeric, negative, NaN, or infinite
   `tolerance` rejected as a scorer error, and negation
-  consistency checks against `numeric` pinned in tests.
+  consistency checks against `numeric` pinned in tests.~~
+  (done in v1.39.0)
+- `json_path_not_numeric` scorer: the outside-the-bounds
+  counterpart of `json_path_numeric` — it checks that the
+  number at the JSON path falls outside the bounded range
+  (below `min` or above `max`, with the same optional
+  `tolerance` widening the band), all-or-nothing scoring
+  complementing `json_path_numeric` (where that scorer gives
+  partial credit inside the approach to the band), invalid
+  JSON, a missing path, or a non-number value at the path
+  failing with 0.0, a missing `path`, a malformed path, a
+  non-numeric bound, `min` above `max`, neither bound given,
+  or a non-numeric, negative, NaN, or infinite `tolerance`
+  rejected as a scorer error, and negation consistency
+  checks against `json_path_numeric` (and agreement with
+  `not_range` on the bare number) pinned in tests.
