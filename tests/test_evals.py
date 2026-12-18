@@ -3578,6 +3578,289 @@ class TestUniqueWordsScorer(unittest.TestCase):
             )
 
 
+
+class TestNotUniqueWordsScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_unique_words", "min": 3, "max": 5}),
+            "one two one",
+        )
+        self.assertTrue(ok)
+        self.assertIn("unique word count 2 below minimum 3", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_unique_words", "min": 1, "max": 2}),
+            "one two three",
+        )
+        self.assertTrue(ok)
+        self.assertIn("unique word count 3 above maximum 2", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_unique_words", "min": 2, "max": 3}),
+            "one two one",
+        )
+        self.assertFalse(ok)
+        self.assertIn(
+            "unique word count 2 within [min 2, max 3]", detail
+        )
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # Exactly on either bound is inside the band, exactly
+        # where unique_words passes.
+        for output in ("one two", "one two three"):
+            ok, _, score = score_case(
+                _case(
+                    {"type": "not_unique_words", "min": 2, "max": 3}
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+        ok, _, score = score_case(
+            _case({"type": "not_unique_words", "min": 2, "max": 2}),
+            "one two one",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_only(self):
+        ok, _, score = score_case(
+            _case({"type": "not_unique_words", "min": 3}),
+            "same same same",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("one two three", "one two three four"):
+            ok, detail, score = score_case(
+                _case({"type": "not_unique_words", "min": 3}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no maximum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_only(self):
+        ok, _, score = score_case(
+            _case({"type": "not_unique_words", "max": 1}),
+            "one two",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("same same", "   "):
+            ok, detail, score = score_case(
+                _case({"type": "not_unique_words", "max": 1}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no minimum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_min_zero_always_fails(self):
+        # No distinct word count falls below zero, so
+        # unique_words with a min of 0 passes every output and
+        # this never passes.
+        for output in ("", "   ", "one", "one two three"):
+            ok, _, score = score_case(
+                _case({"type": "not_unique_words", "min": 0}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_zero_passes_any_word(self):
+        ok, _, score = score_case(
+            _case({"type": "not_unique_words", "max": 0}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_unique_words", "max": 0}),
+            "one one one",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_empty_output_below_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_unique_words", "min": 2}),
+            "   ",
+        )
+        self.assertTrue(ok)
+        self.assertIn("unique word count 0 below minimum 2", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_repeated_words_count_once(self):
+        # Five words, two distinct: below a min of 3 passes,
+        # where word_count would see five.
+        ok, _, score = score_case(
+            _case({"type": "not_unique_words", "min": 3}),
+            "yes yes yes no no",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_punctuation_counts_like_unique_words(self):
+        # Distinctness is by exact token: "hello," and "hello"
+        # are two distinct words, inside a [2, 2] band.
+        ok, _, score = score_case(
+            _case({"type": "not_unique_words", "min": 2, "max": 2}),
+            "  hello,   hello\n",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case_folds_before_deduping(self):
+        # Without ignore_case, "The" and "the" are two words,
+        # inside a [2, 2] band.
+        ok, _, score = score_case(
+            _case({"type": "not_unique_words", "min": 2, "max": 2}),
+            "The the the",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        # With ignore_case they fold to one word: below the min.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_unique_words",
+                    "min": 2,
+                    "max": 2,
+                    "ignore_case": True,
+                }
+            ),
+            "The the the",
+        )
+        self.assertTrue(ok)
+        self.assertIn("unique word count 1 below minimum 2", detail)
+        self.assertEqual(score, 1.0)
+        # And a folded single word is above a max of 0.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_unique_words",
+                    "max": 0,
+                    "ignore_case": True,
+                }
+            ),
+            "The the THE",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_integral_float_bound_accepted(self):
+        ok, _, score = score_case(
+            _case({"type": "not_unique_words", "min": 3.0}),
+            "one two",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_unique_words"}), "one two"
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_unique_words", "min": 3, "max": 1}
+                ),
+                "one two",
+            )
+
+    def test_negative_bound_raises(self):
+        for spec in ({"min": -1}, {"max": -1}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case({"type": "not_unique_words", **spec}),
+                    "one",
+                )
+
+    def test_non_integer_bound_raises(self):
+        for spec in ({"min": 1.5}, {"max": "2"}, {"min": True}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case({"type": "not_unique_words", **spec}),
+                    "one",
+                )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_unique_words",
+                        "min": 1,
+                        "ignore_case": "yes",
+                    }
+                ),
+                "one",
+            )
+
+    def test_negates_unique_words(self):
+        # The pass verdict negates unique_words on the same
+        # bounds (and the same ignore_case) for every output;
+        # the score is all-or-nothing, so it does not simply
+        # complement unique_words' partial credit outside the
+        # band.
+        outputs = ["", "one", "one two", "one two three",
+                   "one two three four", "The the THE",
+                   "same same same"]
+        for bounds in ({"min": 2, "max": 3}, {"min": 2},
+                       {"max": 2}, {"min": 0}, {"max": 0},
+                       {"min": 2, "max": 2}):
+            for extra in ({}, {"ignore_case": True}):
+                for output in outputs:
+                    uw_ok, _, uw_score = score_case(
+                        _case(
+                            {"type": "unique_words",
+                             **bounds, **extra}
+                        ),
+                        output,
+                    )
+                    ok, _, score = score_case(
+                        _case(
+                            {"type": "not_unique_words",
+                             **bounds, **extra}
+                        ),
+                        output,
+                    )
+                    self.assertEqual(
+                        ok, not uw_ok, (bounds, extra, output)
+                    )
+                    self.assertEqual(
+                        score, 1.0 if ok else 0.0,
+                        (bounds, extra, output),
+                    )
+                    if uw_ok:
+                        self.assertEqual(
+                            uw_score, 1.0, (bounds, extra, output)
+                        )
+                        self.assertEqual(
+                            score, 0.0, (bounds, extra, output)
+                        )
+        # Outside the band unique_words still earns partial
+        # credit where this scorer earns the full weight.
+        _, _, uw_score = score_case(
+            _case({"type": "unique_words", "min": 2}),
+            "same same same",
+        )
+        self.assertAlmostEqual(uw_score, 0.5)
+        ok, _, score = score_case(
+            _case({"type": "not_unique_words", "min": 2}),
+            "same same same",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
 class TestSentenceCountScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         ok, detail, score = score_case(

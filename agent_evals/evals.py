@@ -2132,6 +2132,76 @@ def score_unique_words(
     return True, f"unique word count {n}", 1.0
 
 
+def score_not_unique_words(
+    output: str,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the output's distinct word count falls outside
+    ``[min, max]``.
+
+    The outside-the-bounds counterpart of ``score_unique_words``:
+    where that scorer checks that the output has a bounded
+    number of distinct words, this one checks that it does
+    not — an answer that must stay either terse in vocabulary
+    or richly varied rather than settle into a set band, a
+    summary that must not use a middling number of different
+    terms, a reply that must fall under or over a distinct-word
+    range rather than inside it. Words are counted the same
+    way ``unique_words`` counts them: the whitespace-separated
+    tokens of the stripped output, distinctness by exact token,
+    so ``"hello,"`` and ``"hello"`` are different words and
+    repeats count once. At least one bound is required, and a
+    missing bound is unbounded on that side, so ``{"min": 5}``
+    passes only below five distinct words and ``{"max": 20}``
+    passes only above twenty. A ``min`` of 0 always fails,
+    because ``unique_words`` passes it for every output: no
+    distinct word count can fall below zero. The score is
+    all-or-nothing, complementing ``unique_words``: 1.0 when
+    the count falls outside the band, 0.0 when it falls
+    inside, where ``unique_words`` gives partial credit on the
+    approach to the band. With ``ignore_case``, words are
+    case-folded before deduping like ``unique_words``, so
+    ``"The"`` and ``"the"`` count as one word; the detail
+    still names the count, not the folded words. A
+    non-integer or negative bound, ``min`` above ``max``,
+    neither bound given, or a non-boolean ``ignore_case`` is
+    a scorer error. The pass verdict negates ``unique_words``
+    on the same bounds (and the same ``ignore_case``) — that
+    consistency check is pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "not_unique_words scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "not_unique_words scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    words = output.strip().split()
+    if ignore_case:
+        words = [word.casefold() for word in words]
+    n = len(set(words))
+    if minimum is not None and n < minimum:
+        return (
+            True,
+            f"unique word count {n} below minimum {minimum}",
+            1.0,
+        )
+    if maximum is not None and n > maximum:
+        return (
+            True,
+            f"unique word count {n} above maximum {maximum}",
+            1.0,
+        )
+    lo = f"min {minimum}" if minimum is not None else "no minimum"
+    hi = f"max {maximum}" if maximum is not None else "no maximum"
+    return False, f"unique word count {n} within [{lo}, {hi}]", 0.0
+
+
 def _split_sentences(text: str) -> list:
     """Split stripped ``text`` into its sentences.
 
@@ -7645,6 +7715,8 @@ SCORER_TYPES = (
      "the output has a number of words outside the bounded range"),
     ("unique_words", {"min": 5, "max": 20},
      "the output has a bounded number of distinct words"),
+    ("not_unique_words", {"min": 5, "max": 20},
+     "the output has a number of distinct words outside the bounded range"),
     ("sentence_count", {"min": 2, "max": 5},
      "the output has a bounded number of sentences"),
     ("keyword_density", {"keywords": ["step", "verify"], "min": 0.02, "max": 0.10},
@@ -7851,7 +7923,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``contains_any``, ``keyword_order``, ``not_keyword_order``, ``not_contains``, ``not_contains_all``, ``not_contains_any``, ``count``, ``not_count``, ``starts_with``, ``not_starts_with``,
     ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``not_exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
-    ``contains_regex``, ``regex_count``, ``not_regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_not_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, and
+    ``contains_regex``, ``regex_count``, ``not_regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_not_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, ``not_unique_words``, and
     ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
@@ -8152,6 +8224,25 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_unique_words(
+            output,
+            minimum,
+            maximum,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_unique_words":
+        minimum = _as_length_bound(spec, "min", kind)
+        maximum = _as_length_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_unique_words scorer requires at least one of "
+                "'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_unique_words scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_unique_words(
             output,
             minimum,
             maximum,
