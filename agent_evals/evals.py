@@ -2850,6 +2850,90 @@ def score_word_length_variance(
     return True, detail, 1.0
 
 
+def score_not_word_length_variance(
+    output: str,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+) -> tuple:
+    """Pass when the output's word-length variance falls outside
+    ``[min, max]``.
+
+    The outside-the-bounds counterpart of
+    ``score_word_length_variance``: where that scorer checks
+    that the output's word-length variance falls in a bounded
+    range, this one checks that it does not — an answer
+    whose words must read either at a steady length or with
+    wide swings rather than settle into a middling spread,
+    a summary that must fall under or over a variance band
+    rather than inside it. The variance is measured the
+    same way ``word_length_variance`` measures it: the
+    population variance of the per-word character counts
+    (the mean of the squared deviations from the mean
+    length), so a single word always has a variance of 0
+    and words of 1 and 3 characters have a variance of 1.0.
+    Words are the whitespace-separated tokens of the
+    stripped output, counted the same way ``word_count``
+    counts words, and a word's length is its character
+    count with punctuation attached, so ``"hello,"`` is 6
+    characters, not 5 — the tokenization is deliberately
+    naive, it knows nothing about punctuation, the same
+    limit ``unique_words`` has. At least one bound is
+    required, and a missing bound is unbounded on that
+    side, so ``{"min": 1}`` passes only below that variance
+    and ``{"max": 9}`` passes only above it. Bounds are
+    non-negative numbers — a variance is a squared
+    character count, so it can be fractional and is never
+    negative. A ``min`` of 0 with no ``max`` always fails,
+    because ``word_length_variance`` passes it for every
+    output: no variance can fall below zero. An output with
+    no words has a variance of 0 for this check, so it
+    passes only when that falls below a positive ``min``,
+    negating ``word_length_variance`` there too. The score
+    is all-or-nothing, complementing
+    ``word_length_variance``: 1.0 when the variance falls
+    outside the band, 0.0 when it falls inside, where
+    ``word_length_variance`` gives partial credit on the
+    approach to the band. Case is irrelevant to counting
+    word lengths, so there is no ``ignore_case`` option,
+    like ``word_length_variance``. A non-numeric,
+    non-finite, boolean, or negative bound, ``min`` above
+    ``max``, or neither bound given is a scorer error. The
+    pass verdict negates ``word_length_variance`` on the
+    same bounds — that consistency check is pinned in the
+    tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "not_word_length_variance scorer requires at least "
+            "one of 'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "not_word_length_variance scorer requires 'min' <= "
+            f"'max', got {minimum} > {maximum}"
+        )
+    words = output.strip().split()
+    lengths = [len(word) for word in words]
+    n = len(lengths)
+    if n == 0:
+        variance = 0.0
+        detail = "word length variance 0.00 (0 words)"
+    else:
+        mean = sum(lengths) / n
+        variance = sum((length - mean) ** 2 for length in lengths) / n
+        detail = (
+            f"word length variance {variance:.2f} "
+            f"(word lengths {', '.join(str(length) for length in lengths)})"
+        )
+    if minimum is not None and variance < minimum:
+        return True, f"{detail}, below minimum {minimum}", 1.0
+    if maximum is not None and variance > maximum:
+        return True, f"{detail}, above maximum {maximum}", 1.0
+    lo = f"min {minimum}" if minimum is not None else "no minimum"
+    hi = f"max {maximum}" if maximum is not None else "no maximum"
+    return False, f"{detail} within [{lo}, {hi}]", 0.0
+
+
 def _count_syllables(word: str) -> int:
     """Count the syllables in one word, heuristically.
 
@@ -8117,6 +8201,8 @@ SCORER_TYPES = (
      "average word length in characters falls outside the bounded range"),
     ("word_length_variance", {"min": 1, "max": 9},
      "word-length variance falls in a bounded range"),
+    ("not_word_length_variance", {"min": 1, "max": 9},
+     "word-length variance falls outside the bounded range"),
     ("readability", {"min": 60, "max": 90},
      "Flesch reading ease falls in a bounded range"),
     ("syllable_count", {"min": 5, "max": 20},
@@ -8758,6 +8844,20 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_word_length_variance(output, minimum, maximum)
+    if kind == "not_word_length_variance":
+        minimum = _as_variance_bound(spec, "min", kind)
+        maximum = _as_variance_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_word_length_variance scorer requires at least "
+                "one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_word_length_variance scorer requires 'min' <= "
+                f"'max', got {minimum} > {maximum}"
+            )
+        return score_not_word_length_variance(output, minimum, maximum)
     if kind == "readability":
         minimum = _as_range_bound(spec, "min", kind)
         maximum = _as_range_bound(spec, "max", kind)

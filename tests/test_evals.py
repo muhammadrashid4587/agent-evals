@@ -6966,6 +6966,330 @@ class TestWordLengthVarianceScorer(unittest.TestCase):
             )
 
 
+class TestNotWordLengthVarianceScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # "hello world": lengths 5 and 5, variance 0.0, below
+        # the 1 minimum of the band.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_word_length_variance", "min": 1, "max": 9}
+            ),
+            "hello world",
+        )
+        self.assertTrue(ok)
+        self.assertIn(
+            "word length variance 0.00 (word lengths 5, 5), "
+            "below minimum 1",
+            detail,
+        )
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # "a bbbbbbb": lengths 1 and 7, variance 9.0, above
+        # the 5 maximum of the band.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_word_length_variance", "min": 1, "max": 5}
+            ),
+            "a bbbbbbb",
+        )
+        self.assertTrue(ok)
+        self.assertIn("above maximum 5", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails(self):
+        # "a bbb" has variance 1.0, inside [1, 9] — the band
+        # word_length_variance passes.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_word_length_variance", "min": 1, "max": 9}
+            ),
+            "a bbb",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [min 1.0, max 9.0]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # The band is inclusive, so a variance exactly on a
+        # bound is inside it, not outside.
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_word_length_variance", "min": 1, "max": 1}
+            ),
+            "a bbb",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        # A single word always has a variance of 0.
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_word_length_variance", "min": 0, "max": 0}
+            ),
+            "hello",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_fractional_bounds_accepted(self):
+        # "a bb": lengths 1 and 2, variance 0.25 — a variance
+        # is a squared character count, so bounds need not be
+        # integers.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_word_length_variance",
+                    "min": 0.25,
+                    "max": 0.25,
+                }
+            ),
+            "a bb",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_word_length_variance", "min": 0.5}),
+            "a bb",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_punctuation_counts_toward_word_length(self):
+        # Punctuation stays attached: "hello, world" has
+        # lengths 6 and 5 and variance 0.25, while
+        # "hello world" has variance 0 — the same naive
+        # tokenization word_length_variance has.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_word_length_variance",
+                    "min": 0.25,
+                    "max": 0.25,
+                }
+            ),
+            "hello, world",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_word_length_variance",
+                    "min": 0.25,
+                    "max": 0.25,
+                }
+            ),
+            "hello world",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only(self):
+        # With only a minimum, passes only below it: variance
+        # 1.0 is below 2 but not below 0.5.
+        ok, detail, score = score_case(
+            _case({"type": "not_word_length_variance", "min": 2}),
+            "a bbb",
+        )
+        self.assertTrue(ok)
+        self.assertIn("below minimum 2", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_word_length_variance", "min": 0.5}),
+            "a bbb",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [min 0.5, no maximum]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only(self):
+        # With only a maximum, passes only above it: variance
+        # 1.0 is above 0.5 but not above 2.
+        ok, detail, score = score_case(
+            _case({"type": "not_word_length_variance", "max": 0.5}),
+            "a bbb",
+        )
+        self.assertTrue(ok)
+        self.assertIn("above maximum 0.5", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_word_length_variance", "max": 2}),
+            "a bbb",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [no minimum, max 2.0]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_always_fails(self):
+        # No variance falls below zero, so
+        # word_length_variance passes a lone min of 0 for
+        # every output and this scorer fails it for every
+        # output, empty included.
+        for output in ("a bbb", "   "):
+            ok, _, score = score_case(
+                _case({"type": "not_word_length_variance", "min": 0}),
+                output,
+            )
+            self.assertFalse(ok)
+            self.assertEqual(score, 0.0)
+
+    def test_max_zero_passes_for_any_variation(self):
+        # Any variation is above 0; no variation is inside
+        # the band.
+        ok, _, score = score_case(
+            _case({"type": "not_word_length_variance", "max": 0}),
+            "a bb",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_word_length_variance", "max": 0}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [no minimum, max 0.0]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_output(self):
+        # No words: a variance of 0 for this check, so it
+        # passes only below a positive minimum, negating
+        # word_length_variance there too.
+        ok, detail, score = score_case(
+            _case({"type": "not_word_length_variance", "min": 0.5}),
+            "   ",
+        )
+        self.assertTrue(ok)
+        self.assertIn(
+            "word length variance 0.00 (0 words), "
+            "below minimum 0.5",
+            detail,
+        )
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_word_length_variance", "max": 5}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_word_length_variance"}),
+                "hello world",
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_word_length_variance",
+                        "min": 6,
+                        "max": 5,
+                    }
+                ),
+                "hello world",
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_word_length_variance", "min": -1}),
+                "hello",
+            )
+
+    def test_string_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_word_length_variance", "min": "5"}
+                ),
+                "hello",
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_word_length_variance", "min": True}
+                ),
+                "hello",
+            )
+
+    def test_non_finite_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_word_length_variance",
+                        "min": float("nan"),
+                    }
+                ),
+                "hello",
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_word_length_variance",
+                        "max": float("inf"),
+                    }
+                ),
+                "hello",
+            )
+
+    def test_negates_word_length_variance(self):
+        # The pass verdict negates word_length_variance on
+        # the same bounds, for empty and non-empty outputs
+        # alike; the score is all-or-nothing where
+        # word_length_variance gives partial credit outside
+        # the band.
+        outputs = ["a bbb", "hello world", "a bbbbbbb", "   ", "a"]
+        bound_sets = [
+            {"min": 1, "max": 9},
+            {"min": 1, "max": 1},
+            {"min": 2},
+            {"max": 0.5},
+            {"min": 0},
+            {"max": 0},
+            {"min": 0.25, "max": 2.5},
+        ]
+        for output in outputs:
+            for bounds in bound_sets:
+                ok, _, _ = score_case(
+                    _case({"type": "word_length_variance", **bounds}),
+                    output,
+                )
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "not_word_length_variance",
+                            **bounds,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not ok, (output, bounds))
+                self.assertEqual(
+                    not_score, 1.0 if not_ok else 0.0, (output, bounds)
+                )
+        # Outside the band word_length_variance still earns
+        # partial credit (variance 1.0 of a 4 minimum scores
+        # 0.25), while this scorer is all-or-nothing.
+        _, _, score = score_case(
+            _case({"type": "word_length_variance", "min": 4}),
+            "a bbb",
+        )
+        self.assertAlmostEqual(score, 0.25)
+        ok, _, score = score_case(
+            _case({"type": "not_word_length_variance", "min": 4}),
+            "a bbb",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+
 class TestReadabilityScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # "The cat sat. The dog ran." — 6 words, 2 sentences, 6
