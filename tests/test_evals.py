@@ -17337,6 +17337,408 @@ class TestJsonPathWordCountScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathNotWordCountScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 3,
+                }
+            ),
+            '{"summary": "one"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("word count 1", detail)
+        self.assertIn("below minimum 2", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 3,
+                }
+            ),
+            '{"summary": "one two three four"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("word count 4", detail)
+        self.assertIn("above maximum 3", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails_all_or_nothing(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "min": 2,
+                    "max": 3,
+                }
+            ),
+            '{"summary": "one two"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("word count 2", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        for value in ("one two", "one two three"):
+            with self.subTest(value=value):
+                ok, _, score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_word_count",
+                            "path": "$.summary",
+                            "min": 2,
+                            "max": 3,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertFalse(ok)
+                self.assertEqual(score, 0.0)
+
+    def test_min_only_passes_below_and_fails_at_or_above(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "min": 3,
+                }
+            ),
+            '{"summary": "one two"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "min": 3,
+                }
+            ),
+            '{"summary": "one two three four five"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only_passes_above_and_fails_at_or_below(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "max": 1,
+                }
+            ),
+            '{"summary": "one two"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "max": 1,
+                }
+            ),
+            '{"summary": "one"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_always_fails(self):
+        # No word count can fall below zero, and with no maximum
+        # there is no above side either.
+        for value in ("", "one", "one two three"):
+            with self.subTest(value=value):
+                ok, _, score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_word_count",
+                            "path": "$.summary",
+                            "min": 0,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertFalse(ok)
+                self.assertEqual(score, 0.0)
+
+    def test_max_zero_passes_any_word_and_fails_empty(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "max": 0,
+                }
+            ),
+            '{"summary": "one"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "max": 0,
+                }
+            ),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_whitespace_runs_count_as_one_separator(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "min": 3,
+                }
+            ),
+            '{"summary": "  one   two\\n"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_punctuation_stays_attached(self):
+        # "hello," and "hello" are two words, not one.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "max": 1,
+                }
+            ),
+            '{"summary": "hello, hello"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "items[0].title",
+                    "max": 2,
+                }
+            ),
+            '{"items": [{"title": "one two three"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        # Unparseable output is not evidence the count is outside
+        # the band, so this is not a bare negation.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.summary",
+                    "min": 2,
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_word_count",
+                    "path": "$.missing",
+                    "min": 2,
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 has no word count: only a string has words.
+        for value in ("42", "true", "null", '["one"]', '{"a": 1}'):
+            with self.subTest(value=value):
+                ok, detail, score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_word_count",
+                            "path": "$.v",
+                            "min": 1,
+                        }
+                    ),
+                    '{"v": ' + value + "}",
+                )
+                self.assertFalse(ok)
+                self.assertIn("string", detail)
+                self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_not_word_count", "min": 2}),
+                '{"summary": "one two"}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_word_count",
+                        "path": "$.summary",
+                    }
+                ),
+                '{"summary": "one two"}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_word_count",
+                        "path": "$.summary",
+                        "min": 3,
+                        "max": 1,
+                    }
+                ),
+                '{"summary": "one two"}',
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_word_count",
+                        "path": "$.summary",
+                        "min": -1,
+                    }
+                ),
+                '{"summary": "one"}',
+            )
+
+    def test_non_integer_bound_raises(self):
+        for bound in (1.5, "2", True):
+            with self.subTest(bound=bound):
+                with self.assertRaises(ValueError):
+                    score_case(
+                        _case(
+                            {
+                                "type": "json_path_not_word_count",
+                                "path": "$.summary",
+                                "min": bound,
+                            }
+                        ),
+                        '{"summary": "one"}',
+                    )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_word_count",
+                        "path": "$.a..b",
+                        "min": 1,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_negates_json_path_word_count(self):
+        # On a string value the pass verdict negates
+        # json_path_word_count on the same path and bounds; the
+        # score is all-or-nothing where that scorer gives
+        # partial credit on the approach to the band.
+        for value, bounds in (
+            ("one", {"min": 2, "max": 3}),
+            ("one two", {"min": 2, "max": 3}),
+            ("one two three", {"min": 2, "max": 3}),
+            ("one two three four", {"min": 2, "max": 3}),
+            ("", {"min": 1}),
+            ("one", {"max": 0}),
+            ("", {"max": 0}),
+            ("one two", {"min": 0}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                output = '{"summary": ' + json.dumps(value) + "}"
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_word_count",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    output,
+                )
+                ok, _, _ = score_case(
+                    _case(
+                        {
+                            "type": "json_path_word_count",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not ok)
+                self.assertEqual(not_score, 1.0 if not_ok else 0.0)
+
+    def test_agrees_with_not_word_count_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # not_word_count on the bare string — pass, fail, score.
+        for value, bounds in (
+            ("hello world", {"min": 3, "max": 4}),
+            ("one two three", {"min": 2, "max": 3}),
+            ("one", {"min": 2}),
+            ("", {"min": 1}),
+            ("one two three four five", {"max": 2}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_word_count",
+                            "path": "$.summary",
+                            **bounds,
+                        }
+                    ),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_word_count", **bounds}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestJsonPathUniqueWordsScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         ok, detail, score = score_case(
