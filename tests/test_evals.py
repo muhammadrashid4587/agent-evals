@@ -7468,6 +7468,252 @@ class TestReadabilityScorer(unittest.TestCase):
             )
 
 
+class TestNotReadabilityScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # "Reading is beautiful and easy." reads at 49.48,
+        # below the 60 minimum of the band.
+        ok, detail, score = score_case(
+            _case({"type": "not_readability", "min": 60, "max": 90}),
+            "Reading is beautiful and easy.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("readability 49.48", detail)
+        self.assertIn("below minimum 60", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # "The cat sat. The dog ran." reads at 119.19, above
+        # the 90 maximum of the band.
+        ok, detail, score = score_case(
+            _case({"type": "not_readability", "min": 60, "max": 90}),
+            "The cat sat. The dog ran.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("readability 119.19", detail)
+        self.assertIn(
+            "6 word(s), 2 sentence(s), 6 syllable(s)", detail
+        )
+        self.assertIn("above maximum 90", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails(self):
+        # 75.88 is inside [60, 90] — the band readability
+        # passes.
+        ok, detail, score = score_case(
+            _case({"type": "not_readability", "min": 60, "max": 90}),
+            "The table is stable.",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [min 60.0, max 90.0]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # The band is inclusive: empty output reads as 0.0,
+        # exactly on both bounds of [0, 0], so it is inside.
+        ok, _, score = score_case(
+            _case({"type": "not_readability", "min": 0, "max": 0}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_fractional_bounds_accepted(self):
+        # Reading ease is fractional, so bounds need not be
+        # integers: 119.19 is above 119.18 but inside a band
+        # starting at 119.18.
+        ok, _, score = score_case(
+            _case({"type": "not_readability", "max": 119.18}),
+            "The cat sat. The dog ran.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_readability", "min": 119.18}),
+            "The cat sat. The dog ran.",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_only(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_readability", "min": 150}),
+            "The cat sat. The dog ran.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("below minimum 150", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_readability", "min": 60}),
+            "The cat sat. The dog ran.",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [min 60.0, no maximum]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_readability", "max": 100}),
+            "The cat sat. The dog ran.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("above maximum 100", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_readability", "max": 120}),
+            "The cat sat. The dog ran.",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [no minimum, max 120.0]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_negative_bounds_accepted(self):
+        # Reading ease can fall below 0, so bounds may be
+        # negative, unlike the variance scorers.
+        text = " ".join(["antidisestablishmentarianism"] * 20) + "."
+        ok, _, score = score_case(
+            _case({"type": "not_readability", "min": -10}),
+            text,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_readability", "max": -10}),
+            "The cat sat.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_empty_output(self):
+        # No words: a reading ease of 0 for this check, so
+        # it passes only when 0 falls outside the band,
+        # negating readability there too.
+        ok, detail, score = score_case(
+            _case({"type": "not_readability", "min": 60}),
+            "   ",
+        )
+        self.assertTrue(ok)
+        self.assertIn("readability 0.00", detail)
+        self.assertIn("below minimum 60", detail)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_readability", "max": 60}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_readability", "max": -1}),
+            "   ",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_abbreviation_is_naive(self):
+        # "Mr. Smith went home." is two sentences, like
+        # readability: 120.21, above a 120 maximum.
+        ok, detail, score = score_case(
+            _case({"type": "not_readability", "max": 120}),
+            "Mr. Smith went home.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("readability 120.21", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_readability"}), "One. Two."
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_readability", "min": 90, "max": 60}
+                ),
+                "One. Two.",
+            )
+
+    def test_non_numeric_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_readability", "min": "high"}),
+                "One.",
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_readability", "min": True}),
+                "One.",
+            )
+
+    def test_non_finite_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_readability", "min": float("nan")}
+                ),
+                "One.",
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_readability", "max": float("inf")}
+                ),
+                "One.",
+            )
+
+    def test_negates_readability(self):
+        # The pass verdict negates readability on the same
+        # bounds, for empty and non-empty outputs alike; the
+        # score is all-or-nothing where readability gives
+        # partial credit outside the band.
+        outputs = [
+            "The cat sat. The dog ran.",
+            "Reading is beautiful and easy.",
+            "The table is stable.",
+            "   ",
+            "Mr. Smith went home.",
+        ]
+        bound_sets = [
+            {"min": 60, "max": 90},
+            {"min": 60, "max": 120},
+            {"min": 150},
+            {"max": 100},
+            {"min": 0},
+            {"max": 0},
+            {"min": -10, "max": 50.5},
+        ]
+        for output in outputs:
+            for bounds in bound_sets:
+                ok, _, _ = score_case(
+                    _case({"type": "readability", **bounds}), output
+                )
+                not_ok, _, not_score = score_case(
+                    _case({"type": "not_readability", **bounds}),
+                    output,
+                )
+                self.assertEqual(not_ok, not ok, (output, bounds))
+                self.assertEqual(
+                    not_score, 1.0 if not_ok else 0.0, (output, bounds)
+                )
+        # Outside the band readability still earns partial
+        # credit (119.19 of a 150 minimum), while this
+        # scorer is all-or-nothing.
+        _, _, score = score_case(
+            _case({"type": "readability", "min": 150}),
+            "The cat sat. The dog ran.",
+        )
+        self.assertAlmostEqual(score, 119.19 / 150)
+        ok, _, score = score_case(
+            _case({"type": "not_readability", "min": 150}),
+            "The cat sat. The dog ran.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+
 class TestSyllableCountScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # "The cat sat. The dog ran." — 6 words, 6 syllables: every

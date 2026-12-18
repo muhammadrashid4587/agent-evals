@@ -3055,6 +3055,87 @@ def score_readability(
     return True, detail, 1.0
 
 
+def score_not_readability(
+    output: str,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+) -> tuple:
+    """Pass when the output's Flesch reading ease falls outside
+    ``[min, max]``.
+
+    The outside-the-bounds counterpart of ``score_readability``:
+    where that scorer checks that the output's Flesch reading
+    ease falls in a bounded range, this one checks that it
+    does not — an answer that must read either very plainly
+    or very densely rather than settle into a middling
+    register, a summary that must fall under or over a
+    reading-ease band rather than inside it. Reading ease is
+    measured the same way ``readability`` measures it: the
+    Flesch formula ``206.835 - 1.015 * (words / sentences) -
+    84.6 * (syllables / words)``, higher is easier, and it can
+    fall below 0 for dense text or above 100 for very simple
+    text, so the bounds are plain numbers, not confined to
+    [0, 100], and may be negative. Sentences are split
+    exactly like ``sentence_count``, words are the
+    whitespace-separated tokens of each sentence, and
+    syllables are counted by the naive heuristic in
+    :func:`_count_syllables` — the same naive abbreviation
+    behaviour is inherited, so ``"Mr. Smith went home."``
+    counts as two sentences. At least one bound is required,
+    and a missing bound is unbounded on that side, so
+    ``{"min": 60}`` passes only below that reading ease and
+    ``{"max": 90}`` passes only above it. An output with no
+    words has a reading ease of 0 for this check, so it
+    passes exactly when 0 falls outside the band, negating
+    ``readability`` there too. The score is all-or-nothing,
+    complementing ``readability``: 1.0 when the reading ease
+    falls outside the band, 0.0 when it falls inside, where
+    ``readability`` gives partial credit on the approach to
+    the band. Case is irrelevant to counting words,
+    sentences, and syllables, so there is no ``ignore_case``
+    option, like ``readability``. A non-numeric, non-finite,
+    or boolean bound, ``min`` above ``max``, or neither
+    bound given is a scorer error. The pass verdict negates
+    ``readability`` on the same bounds — that consistency
+    check is pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "not_readability scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "not_readability scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    sentences = _split_sentences(output)
+    words = [word for sentence in sentences for word in sentence.split()]
+    n_words = len(words)
+    n_sentences = len(sentences)
+    if n_words == 0:
+        syllables = 0
+        value = 0.0
+    else:
+        syllables = sum(_count_syllables(word) for word in words)
+        value = (
+            206.835
+            - 1.015 * (n_words / n_sentences)
+            - 84.6 * (syllables / n_words)
+        )
+    detail = (
+        f"readability {value:.2f} (Flesch reading ease; {n_words} word(s), "
+        f"{n_sentences} sentence(s), {syllables} syllable(s))"
+    )
+    if minimum is not None and value < minimum:
+        return True, f"{detail}, below minimum {minimum}", 1.0
+    if maximum is not None and value > maximum:
+        return True, f"{detail}, above maximum {maximum}", 1.0
+    lo = f"min {minimum}" if minimum is not None else "no minimum"
+    hi = f"max {maximum}" if maximum is not None else "no maximum"
+    return False, f"{detail} within [{lo}, {hi}]", 0.0
+
+
 def score_syllable_count(
     output: str,
     minimum: Optional[int] = None,
@@ -8205,6 +8286,8 @@ SCORER_TYPES = (
      "word-length variance falls outside the bounded range"),
     ("readability", {"min": 60, "max": 90},
      "Flesch reading ease falls in a bounded range"),
+    ("not_readability", {"min": 60, "max": 90},
+     "Flesch reading ease falls outside the bounded range"),
     ("syllable_count", {"min": 5, "max": 20},
      "the output has a bounded number of syllables"),
     ("type_token_ratio", {"min": 0.5, "max": 0.9},
@@ -8876,6 +8959,26 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_readability(output, minimum, maximum)
+    if kind == "not_readability":
+        minimum = _as_range_bound(spec, "min", kind)
+        maximum = _as_range_bound(spec, "max", kind)
+        for bound, key in ((minimum, "min"), (maximum, "max")):
+            if bound is not None and not math.isfinite(bound):
+                raise ValueError(
+                    f"not_readability scorer requires {key!r} to be a "
+                    "finite number"
+                )
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_readability scorer requires at least one of "
+                "'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_readability scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_readability(output, minimum, maximum)
     if kind == "syllable_count":
         minimum = _as_length_bound(spec, "min", kind)
         maximum = _as_length_bound(spec, "max", kind)
