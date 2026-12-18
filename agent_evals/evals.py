@@ -3473,6 +3473,83 @@ def score_hapax_ratio(
     )
 
 
+def score_not_hapax_ratio(
+    output: str,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the output's hapax ratio falls outside
+    ``[min, max]``.
+
+    The outside-the-bounds counterpart of
+    ``score_hapax_ratio``: where that scorer checks that
+    the share of words used exactly once falls in a
+    bounded range, this one checks that it does not — an
+    answer that must either lean on a tight repeated
+    vocabulary or use almost every word once rather than
+    settle into a middling hapax share, a summary that
+    must fall under or over a hapax-ratio band rather
+    than inside it. The ratio is measured the same way
+    ``hapax_ratio`` measures it: the count of words used
+    exactly once — the hapax legomena — divided by the
+    total word count, where words are the
+    whitespace-separated tokens of the stripped output
+    and distinctness is by exact token like
+    ``unique_words``, so ``"hello,"`` and ``"hello"`` are
+    different words — the tokenization is deliberately
+    naive, it knows nothing about punctuation. At least
+    one bound is required, and a missing bound is
+    unbounded on that side, so ``{"min": 0.5}`` passes
+    only below that ratio and ``{"max": 0.9}`` passes
+    only above it; bounds must lie in [0, 1] because a
+    ratio is a fraction of the output's words. A ``min``
+    of 0 with no ``max``, or a ``max`` of 1 with no
+    ``min``, always fails, because ``hapax_ratio``
+    passes it for every output: no ratio can fall below
+    zero or above one. An output with no words has a
+    ratio of 0 for this check, so it passes only when
+    that falls below a positive ``min``, negating
+    ``hapax_ratio`` there too. The score is
+    all-or-nothing, complementing ``hapax_ratio``: 1.0
+    when the ratio falls outside the band, 0.0 when it
+    falls inside, where ``hapax_ratio`` gives partial
+    credit on the approach to the band. With
+    ``ignore_case``, words are case-folded before
+    counting, so ``"The"`` and ``"the"`` count as one
+    word used twice, not two words used once, like
+    ``hapax_ratio``. A non-numeric, non-finite, or
+    boolean bound, a bound outside [0, 1], ``min`` above
+    ``max``, neither bound given, or a non-boolean
+    ``ignore_case`` is a scorer error. The pass verdict
+    negates ``hapax_ratio`` on the same bounds — that
+    consistency check is pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "not_hapax_ratio scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "not_hapax_ratio scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    words = output.strip().split()
+    total = len(words)
+    counts = Counter(_fold(word, ignore_case) for word in words)
+    hapax = sum(1 for count in counts.values() if count == 1)
+    ratio = hapax / total if total else 0.0
+    detail = f"hapax ratio {ratio:.3f} ({hapax} of {total} words used once)"
+    if minimum is not None and ratio < minimum:
+        return True, f"{detail}, below minimum {minimum}", 1.0
+    if maximum is not None and ratio > maximum:
+        return True, f"{detail}, above maximum {maximum}", 1.0
+    lo = f"min {minimum}" if minimum is not None else "no minimum"
+    hi = f"max {maximum}" if maximum is not None else "no maximum"
+    return False, f"{detail} within [{lo}, {hi}]", 0.0
+
+
 #: The built-in English stopword list for ``score_stopword_ratio``.
 #: A small, fixed list of function words — articles, pronouns,
 #: prepositions, conjunctions, and auxiliary verbs — all lowercase,
@@ -8437,6 +8514,8 @@ SCORER_TYPES = (
      "type-token ratio falls outside the bounded range"),
     ("hapax_ratio", {"min": 0.5, "max": 0.9},
      "hapax ratio falls in a bounded range"),
+    ("not_hapax_ratio", {"min": 0.5, "max": 0.9},
+     "hapax ratio falls outside the bounded range"),
     ("stopword_ratio", {"min": 0.1, "max": 0.4},
      "stopword ratio falls in a bounded range"),
     ("content_word_ratio", {"min": 0.6, "max": 0.9},
@@ -8625,7 +8704,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
     ``contains_regex``, ``regex_count``, ``not_regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_not_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, ``not_unique_words``, and
     ``keyword_density``, ``not_keyword_density``, ``type_token_ratio``,
-    ``not_type_token_ratio``, ``hapax_ratio``, and
+    ``not_type_token_ratio``, ``hapax_ratio``, ``not_hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
     ``"ignore_case": true`` in the spec:
@@ -9239,6 +9318,24 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_hapax_ratio(
+            output,
+            minimum,
+            maximum,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_hapax_ratio":
+        minimum = _as_density_bound(spec, "min", kind)
+        maximum = _as_density_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_hapax_ratio scorer requires at least one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_hapax_ratio scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_hapax_ratio(
             output,
             minimum,
             maximum,
