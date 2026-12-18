@@ -2698,6 +2698,87 @@ def score_avg_word_length(
     return True, detail, 1.0
 
 
+def score_not_avg_word_length(
+    output: str,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+) -> tuple:
+    """Pass when the output's average word length falls outside
+    ``[min, max]``.
+
+    The outside-the-bounds counterpart of
+    ``score_avg_word_length``: where that scorer checks that
+    the output's average word length falls in a bounded
+    range, this one checks that it does not — an answer
+    whose words must read either short and plain or long
+    and technical rather than settle into a middling
+    length, a summary that must fall under or over an
+    average-length band rather than inside it. The average
+    is measured the same way ``avg_word_length`` measures
+    it: words are the whitespace-separated tokens of the
+    stripped output, counted the same way ``word_count``
+    counts words, and a word's length is its character
+    count with punctuation attached, so ``"hello,"`` is 6
+    characters, not 5 — the tokenization is deliberately
+    naive, it knows nothing about punctuation, the same
+    limit ``unique_words`` has. The average is the total
+    character count divided by the word count, so
+    ``"hello world"`` averages 5.0. At least one bound is
+    required, and a missing bound is unbounded on that
+    side, so ``{"min": 4}`` passes only below that average
+    and ``{"max": 8}`` passes only above it. Bounds are
+    non-negative numbers — an average word length is a
+    mean of character counts, so it can be fractional and
+    is never negative. A ``min`` of 0 with no ``max``
+    always fails, because ``avg_word_length`` passes it
+    for every output: no average can fall below zero. An
+    output with no words has an average of 0 for this
+    check, so it passes only when that falls below a
+    positive ``min``, negating ``avg_word_length`` there
+    too. The score is all-or-nothing, complementing
+    ``avg_word_length``: 1.0 when the average falls
+    outside the band, 0.0 when it falls inside, where
+    ``avg_word_length`` gives partial credit on the
+    approach to the band. Case is irrelevant to counting
+    word lengths, so there is no ``ignore_case`` option,
+    like ``avg_word_length``. A non-numeric, non-finite,
+    boolean, or negative bound, ``min`` above ``max``, or
+    neither bound given is a scorer error. The pass
+    verdict negates ``avg_word_length`` on the same
+    bounds — that consistency check is pinned in the
+    tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "not_avg_word_length scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "not_avg_word_length scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    words = output.strip().split()
+    n = len(words)
+    if n == 0:
+        avg = 0.0
+        detail = "average word length 0.00 characters (0 words)"
+    else:
+        total_chars = sum(len(word) for word in words)
+        avg = total_chars / n
+        detail = (
+            f"average word length {avg:.2f} characters "
+            f"({total_chars} characters in {n} word(s))"
+        )
+    if minimum is not None and avg < minimum:
+        return True, f"{detail}, below minimum {minimum}", 1.0
+    if maximum is not None and avg > maximum:
+        return True, f"{detail}, above maximum {maximum}", 1.0
+    lo = f"min {minimum}" if minimum is not None else "no minimum"
+    hi = f"max {maximum}" if maximum is not None else "no maximum"
+    return False, f"{detail} within [{lo}, {hi}]", 0.0
+
+
 def score_word_length_variance(
     output: str,
     minimum: Optional[float] = None,
@@ -8032,6 +8113,8 @@ SCORER_TYPES = (
      "sentence-length variance falls outside the bounded range"),
     ("avg_word_length", {"min": 4, "max": 8},
      "average word length in characters falls in a bounded range"),
+    ("not_avg_word_length", {"min": 4, "max": 8},
+     "average word length in characters falls outside the bounded range"),
     ("word_length_variance", {"min": 1, "max": 9},
      "word-length variance falls in a bounded range"),
     ("readability", {"min": 60, "max": 90},
@@ -8648,6 +8731,20 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_avg_word_length(output, minimum, maximum)
+    if kind == "not_avg_word_length":
+        minimum = _as_variance_bound(spec, "min", kind)
+        maximum = _as_variance_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_avg_word_length scorer requires at least one of "
+                "'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_avg_word_length scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_avg_word_length(output, minimum, maximum)
     if kind == "word_length_variance":
         minimum = _as_variance_bound(spec, "min", kind)
         maximum = _as_variance_bound(spec, "max", kind)

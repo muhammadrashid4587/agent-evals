@@ -135,6 +135,7 @@ detail; the run continues with the remaining cases.
 | `sentence_length_variance` | `{"min": 1, "max": 4}` | the output's sentence-length variance (population variance of words per sentence) falls in a bounded range (at least one of `min`/`max` required) |
 | `not_sentence_length_variance` | `{"min": 1, "max": 4}` | the output's sentence-length variance (population variance of words per sentence) falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing) |
 | `avg_word_length` | `{"min": 4, "max": 8}` | the output's average word length in characters falls in a bounded range (at least one of `min`/`max` required) |
+| `not_avg_word_length` | `{"min": 4, "max": 8}` | the output's average word length in characters falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing) |
 | `word_length_variance` | `{"min": 1, "max": 9}` | the output's word-length variance (population variance of characters per word) falls in a bounded range (at least one of `min`/`max` required) |
 | `readability` | `{"min": 60, "max": 90}` | the output's Flesch reading ease falls in a bounded range (at least one of `min`/`max` required) |
 | `syllable_count` | `{"min": 5, "max": 20}` | the output has a bounded number of syllables (at least one of `min`/`max` required) |
@@ -216,12 +217,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and twelve with an example spec and a one-line
+prints all one hundred and thirteen with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (112):
+# Scorers (113):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -236,6 +237,7 @@ python -m agent_evals.cli --list-scorers
 #   not_keyword_density                 {"type": "not_keyword_density", "keywords": ["step", "verify"], "min": 0.02, "max": 0.1}  keyword density falls outside the bounded range
 #   not_avg_sentence_length             {"type": "not_avg_sentence_length", "min": 8, "max": 25}  average words per sentence falls outside the bounded range
 #   not_sentence_length_variance        {"type": "not_sentence_length_variance", "min": 1, "max": 4}  sentence-length variance falls outside the bounded range
+#   not_avg_word_length                 {"type": "not_avg_word_length", "min": 4, "max": 8}  average word length in characters falls outside the bounded range
 #   json_path_length                    {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
 #   json_path_not_length                {"type": "json_path_not_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls outside the bounded range
 #   json_path_exists                    {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
@@ -2978,6 +2980,46 @@ and it passes. Case is irrelevant to counting word lengths, so there
 is no `"ignore_case"` option. The same output scored the same way
 agrees with `word_count` on the word count — `"hello world"` is 2
 words averaging 5.0 characters, 10 characters in total — and the
+consistency check is pinned in the tests.
+
+The `not_avg_word_length` scorer is the outside-the-bounds
+counterpart of `avg_word_length`: where that scorer checks
+that the output's average word length falls in a bounded
+range, this one checks that it does not — an answer whose
+words must read either short and plain or long and
+technical rather than settle into a middling length, a
+summary that must fall under or over an average-length
+band rather than inside it. The average is measured the
+same way `avg_word_length` measures it: words are the
+whitespace-separated tokens of the stripped output,
+counted the same way `word_count` counts words, and a
+word's length is its character count with punctuation
+attached, so `"hello,"` is 6 characters, not 5 — the
+tokenization is deliberately naive, it knows nothing
+about punctuation, the same limit `unique_words` has.
+The average is the total character count divided by the
+word count, so `"hello world"` averages 5.0. It passes
+when the average falls below `min` or above `max`; at
+least one bound is required, and a missing bound is
+unbounded on that side, so `{"min": 4}` passes only below
+that average and `{"max": 8}` passes only above it.
+Bounds are non-negative numbers — an average word length
+is a mean of character counts, so it can be fractional
+and is never negative. A `min` of 0 with no `max` always
+fails, because `avg_word_length` passes it for every
+output: no average can fall below zero. An output with
+no words has an average of 0 for this check, so it
+passes only when that falls below a positive `min`,
+negating `avg_word_length` there too. The score is
+all-or-nothing, complementing `avg_word_length`: 1.0 when
+the average falls outside the band, 0.0 when it falls
+inside, where `avg_word_length` gives partial credit on
+the approach to the band. Case is irrelevant to counting
+word lengths, so there is no `"ignore_case"` option,
+like `avg_word_length`. A non-numeric, non-finite,
+boolean, or negative bound, `min` above `max`, or
+neither bound given is a scorer error. The pass verdict
+negates `avg_word_length` on the same bounds — that
 consistency check is pinned in the tests.
 
 The `word_length_variance` scorer is the variance counterpart of
@@ -5984,7 +6026,7 @@ make demo    # run both example suites through the CLI
   scorer error, and negation consistency checks against
   `sentence_length_variance` pinned in tests.~~
   (done in v1.46.0)
-- `not_avg_word_length` scorer: the outside-the-bounds
+- ~~`not_avg_word_length` scorer: the outside-the-bounds
   counterpart of `avg_word_length` on the bare output — it
   checks that the output's average word length falls
   outside the bounded range (below `min` or above `max`),
@@ -5994,4 +6036,17 @@ make demo    # run both example suites through the CLI
   boolean, or negative bound, `min` above `max`, or
   neither bound given rejected as a scorer error, and
   negation consistency checks against `avg_word_length`
-  pinned in tests.
+  pinned in tests.~~
+  (done in v1.47.0)
+- `not_word_length_variance` scorer: the
+  outside-the-bounds counterpart of
+  `word_length_variance` on the bare output — it checks
+  that the output's word-length variance falls outside
+  the bounded range (below `min` or above `max`),
+  all-or-nothing scoring complementing
+  `word_length_variance` (where that scorer gives
+  partial credit inside the approach to the band), a
+  non-numeric, non-finite, boolean, or negative bound,
+  `min` above `max`, or neither bound given rejected as a
+  scorer error, and negation consistency checks against
+  `word_length_variance` pinned in tests.

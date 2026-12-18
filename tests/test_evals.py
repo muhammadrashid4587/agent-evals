@@ -6473,6 +6473,288 @@ class TestAvgWordLengthScorer(unittest.TestCase):
             )
 
 
+class TestNotAvgWordLengthScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # "aa bb": 4 characters in 2 words, average 2.0, below
+        # the 4 minimum of the band.
+        ok, detail, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 4, "max": 8}),
+            "aa bb",
+        )
+        self.assertTrue(ok)
+        self.assertIn(
+            "average word length 2.00 characters "
+            "(4 characters in 2 word(s)), below minimum 4",
+            detail,
+        )
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # Average 6.0, above the 5 maximum of the band.
+        ok, detail, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 4, "max": 5}),
+            "aaaaaa bbbbbb",
+        )
+        self.assertTrue(ok)
+        self.assertIn("above maximum 5", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails(self):
+        # "hello world" averages 5.0, inside [4, 8] — the band
+        # avg_word_length passes.
+        ok, detail, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 4, "max": 8}),
+            "hello world",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [min 4.0, max 8.0]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # The band is inclusive, so an average exactly on a
+        # bound is inside it, not outside.
+        ok, _, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 5, "max": 5}),
+            "hello world",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 2, "max": 2}),
+            "aa bb cc",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_fractional_bounds_accepted(self):
+        # "a bb" averages 1.5 — an average word length is a
+        # mean of character counts, so bounds need not be
+        # integers.
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_avg_word_length", "min": 1.5, "max": 1.5}
+            ),
+            "a bb",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 2}),
+            "a bb",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_punctuation_counts_toward_word_length(self):
+        # Punctuation stays attached to its word: "hello," is 6
+        # characters, so "hello, world!" averages 6.0, above a
+        # 5 maximum — the same naive tokenization avg_word_length
+        # has.
+        ok, _, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 5, "max": 5}),
+            "hello, world!",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 6, "max": 6}),
+            "hello, world!",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_only(self):
+        # With only a minimum, the scorer passes only below it:
+        # average 5.0 is below 6 but not below 4.
+        ok, detail, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 6}),
+            "hello world",
+        )
+        self.assertTrue(ok)
+        self.assertIn("below minimum 6", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 4}),
+            "hello world",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [min 4.0, no maximum]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only(self):
+        # With only a maximum, the scorer passes only above it:
+        # average 5.0 is above 4 but not above 6.
+        ok, detail, score = score_case(
+            _case({"type": "not_avg_word_length", "max": 4}),
+            "hello world",
+        )
+        self.assertTrue(ok)
+        self.assertIn("above maximum 4", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_avg_word_length", "max": 6}),
+            "hello world",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [no minimum, max 6.0]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_always_fails(self):
+        # No average falls below zero, so avg_word_length
+        # passes a lone min of 0 for every output and this
+        # scorer fails it for every output, empty included.
+        for output in ("hello world", "   "):
+            ok, _, score = score_case(
+                _case({"type": "not_avg_word_length", "min": 0}),
+                output,
+            )
+            self.assertFalse(ok)
+            self.assertEqual(score, 0.0)
+
+    def test_max_zero_passes_for_any_word(self):
+        # Any word averages above 0; no words average 0, which
+        # is inside the band.
+        ok, _, score = score_case(
+            _case({"type": "not_avg_word_length", "max": 0}),
+            "One",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_avg_word_length", "max": 0}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [no minimum, max 0.0]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_output(self):
+        # No words: an average of 0 for this check, so it
+        # passes only below a positive minimum, negating
+        # avg_word_length there too.
+        ok, detail, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 0.5}),
+            "   ",
+        )
+        self.assertTrue(ok)
+        self.assertIn(
+            "average word length 0.00 characters (0 words), "
+            "below minimum 0.5",
+            detail,
+        )
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_avg_word_length", "max": 5}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_avg_word_length"}), "hello world"
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_avg_word_length", "min": 6, "max": 5}
+                ),
+                "hello world",
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_avg_word_length", "min": -1}),
+                "hello",
+            )
+
+    def test_string_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_avg_word_length", "min": "5"}),
+                "hello",
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_avg_word_length", "min": True}),
+                "hello",
+            )
+
+    def test_non_finite_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_avg_word_length",
+                        "min": float("nan"),
+                    }
+                ),
+                "hello",
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_avg_word_length",
+                        "max": float("inf"),
+                    }
+                ),
+                "hello",
+            )
+
+    def test_negates_avg_word_length(self):
+        # The pass verdict negates avg_word_length on the same
+        # bounds, for empty and non-empty outputs alike; the
+        # score is all-or-nothing where avg_word_length gives
+        # partial credit outside the band.
+        outputs = ["hello world", "aa bb", "aaaaaa bbbbbb", "   ", "a"]
+        bound_sets = [
+            {"min": 4, "max": 8},
+            {"min": 5, "max": 5},
+            {"min": 6},
+            {"max": 4},
+            {"min": 0},
+            {"max": 0},
+            {"min": 0.5, "max": 2.5},
+        ]
+        for output in outputs:
+            for bounds in bound_sets:
+                ok, _, _ = score_case(
+                    _case({"type": "avg_word_length", **bounds}),
+                    output,
+                )
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {"type": "not_avg_word_length", **bounds}
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not ok, (output, bounds))
+                self.assertEqual(
+                    not_score, 1.0 if not_ok else 0.0, (output, bounds)
+                )
+        # Outside the band avg_word_length still earns partial
+        # credit (average 2.0 of a 4 minimum scores 0.5), while
+        # this scorer is all-or-nothing.
+        _, _, score = score_case(
+            _case({"type": "avg_word_length", "min": 4}),
+            "aa bb",
+        )
+        self.assertAlmostEqual(score, 0.5)
+        ok, _, score = score_case(
+            _case({"type": "not_avg_word_length", "min": 4}),
+            "aa bb",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+
 class TestWordLengthVarianceScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # "a bbb": word lengths 1 and 3, mean 2.0, variance 1.0.
