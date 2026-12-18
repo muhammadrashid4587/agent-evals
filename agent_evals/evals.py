@@ -2270,6 +2270,67 @@ def score_sentence_count(
     return True, f"sentence count {n}", 1.0
 
 
+def score_not_sentence_count(
+    output: str,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+) -> tuple:
+    """Pass when the output's sentence count falls outside
+    ``[min, max]``.
+
+    The outside-the-bounds counterpart of ``score_sentence_count``:
+    where that scorer checks that the output has a bounded
+    number of sentences, this one checks that it does not — an
+    answer that must come in either a single sentence or a
+    fuller explanation rather than a set sentence-count band, a
+    summary that must not settle into a middling number of
+    sentences, a reply that must fall under or over a sentence
+    range rather than inside it. Sentences are counted the
+    same way ``sentence_count`` counts them: the non-empty
+    segments of the stripped output split on runs of terminal
+    punctuation (``.``, ``!``, ``?``), so an unterminated
+    trailing sentence still counts — ``"Hello world"`` is one
+    sentence, ``"Hello. World."`` is two — and repeated
+    punctuation (``"Wait... Really?"``) is one terminator, not
+    three. The split is deliberately naive: it knows nothing
+    about abbreviations, so ``"Mr. Smith went home."`` counts
+    as two sentences. At least one bound is required, and a
+    missing bound is unbounded on that side, so ``{"min": 2}``
+    passes only below two sentences and ``{"max": 5}`` passes
+    only above five. A ``min`` of 0 always fails, because
+    ``sentence_count`` passes it for every output: no sentence
+    count can fall below zero. The score is all-or-nothing,
+    complementing ``sentence_count``: 1.0 when the count falls
+    outside the band, 0.0 when it falls inside, where
+    ``sentence_count`` gives partial credit on the approach to
+    the band. Case is irrelevant to counting sentences, so
+    there is no ``ignore_case`` option, like
+    ``sentence_count``. A non-integer or negative bound,
+    ``min`` above ``max``, or neither bound given is a scorer
+    error. The pass verdict negates ``sentence_count`` on the
+    same bounds — that consistency check is pinned in the
+    tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "not_sentence_count scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "not_sentence_count scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    n = len(_split_sentences(output))
+    if minimum is not None and n < minimum:
+        return True, f"sentence count {n} below minimum {minimum}", 1.0
+    if maximum is not None and n > maximum:
+        return True, f"sentence count {n} above maximum {maximum}", 1.0
+    lo = f"min {minimum}" if minimum is not None else "no minimum"
+    hi = f"max {maximum}" if maximum is not None else "no maximum"
+    return False, f"sentence count {n} within [{lo}, {hi}]", 0.0
+
+
 def score_avg_sentence_length(
     output: str,
     minimum: Optional[int] = None,
@@ -7719,6 +7780,8 @@ SCORER_TYPES = (
      "the output has a number of distinct words outside the bounded range"),
     ("sentence_count", {"min": 2, "max": 5},
      "the output has a bounded number of sentences"),
+    ("not_sentence_count", {"min": 2, "max": 5},
+     "the output has a number of sentences outside the bounded range"),
     ("keyword_density", {"keywords": ["step", "verify"], "min": 0.02, "max": 0.10},
      "keyword density falls in a bounded range"),
     ("avg_sentence_length", {"min": 8, "max": 25},
@@ -8261,6 +8324,20 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_sentence_count(output, minimum, maximum)
+    if kind == "not_sentence_count":
+        minimum = _as_length_bound(spec, "min", kind)
+        maximum = _as_length_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_sentence_count scorer requires at least one of "
+                "'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_sentence_count scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_sentence_count(output, minimum, maximum)
     if kind == "avg_sentence_length":
         minimum = _as_length_bound(spec, "min", kind)
         maximum = _as_length_bound(spec, "max", kind)

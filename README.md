@@ -15,8 +15,8 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and eight scorers: exact match, not-exact match, substring, contains-all,
-  contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, not-unique-words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
+- One hundred and nine scorers: exact match, not-exact match, substring, contains-all,
+  contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, not-unique-words, sentence count, not-sentence-count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path not-numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
@@ -127,6 +127,7 @@ detail; the run continues with the remaining cases.
 | `unique_words` | `{"min": 5, "max": 20}` | the output has a bounded number of distinct words (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `not_unique_words` | `{"min": 5, "max": 20}` | the output has a number of distinct words outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; optional `"ignore_case": true`) |
 | `sentence_count` | `{"min": 2, "max": 5}` | the output has a bounded number of sentences (at least one of `min`/`max` required) |
+| `not_sentence_count` | `{"min": 2, "max": 5}` | the output has a number of sentences outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing) |
 | `keyword_density` | `{"keywords": ["step", "verify"], "min": 0.02, "max": 0.10}` | the output's keyword density (keyword occurrences / total words) falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `avg_sentence_length` | `{"min": 8, "max": 25}` | the output's average words per sentence falls in a bounded range (at least one of `min`/`max` required) |
 | `sentence_length_variance` | `{"min": 1, "max": 4}` | the output's sentence-length variance (population variance of words per sentence) falls in a bounded range (at least one of `min`/`max` required) |
@@ -212,12 +213,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and eight with an example spec and a one-line
+prints all one hundred and nine with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (108):
+# Scorers (109):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -228,6 +229,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_not_numeric               {"type": "json_path_not_numeric", "path": "$.result.score", "min": 80, "max": 100}  the number at the JSON path falls outside the bounded range
 #   not_word_count                      {"type": "not_word_count", "min": 10, "max": 50}  the output has a number of words outside the bounded range
 #   not_unique_words                    {"type": "not_unique_words", "min": 5, "max": 20}  the output has a number of distinct words outside the bounded range
+#   not_sentence_count                  {"type": "not_sentence_count", "min": 2, "max": 5}  the output has a number of sentences outside the bounded range
 #   json_path_length                    {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
 #   json_path_not_length                {"type": "json_path_not_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls outside the bounded range
 #   json_path_exists                    {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
@@ -2686,6 +2688,39 @@ sentence scores 0.0. Case is irrelevant to counting sentences,
 so there is no `"ignore_case"` option. A non-integer or negative
 bound, `min` above `max`, or neither bound given is a scorer
 error.
+
+
+The `not_sentence_count` scorer is the outside-the-bounds
+counterpart of `sentence_count`: where that scorer checks that
+the output has a bounded number of sentences, this one checks
+that it does not — an answer that must come in either a single
+sentence or a fuller explanation rather than a set
+sentence-count band, a summary that must not settle into a
+middling number of sentences, a reply that must fall under or
+over a sentence range rather than inside it. Sentences are
+counted the same way `sentence_count` counts them: the
+non-empty segments of the stripped output split on runs of
+terminal punctuation (`.`, `!`, `?`), so an unterminated
+trailing sentence still counts — `"Hello world"` is one
+sentence, `"Hello. World."` is two — and repeated punctuation
+(`"Wait... Really?"`) is one terminator, not three. The split
+is deliberately naive: it knows nothing about abbreviations,
+so `"Mr. Smith went home."` counts as two sentences. It
+passes when the sentence count falls below `min` or above
+`max`; at least one bound is required, and a missing bound is
+unbounded on that side, so `{"min": 2}` passes only below two
+sentences and `{"max": 5}` passes only above five. A `min` of
+0 always fails, because `sentence_count` passes it for every
+output: no sentence count can fall below zero. The score is
+all-or-nothing, complementing `sentence_count`: 1.0 when the
+count falls outside the band, 0.0 when it falls inside, where
+`sentence_count` gives partial credit on the approach to the
+band. Case is irrelevant to counting sentences, so there is
+no `"ignore_case"` option, like `sentence_count`. A
+non-integer or negative bound, `min` above `max`, or neither
+bound given is a scorer error. The pass verdict negates
+`sentence_count` on the same bounds — that consistency check
+is pinned in the tests.
 
 The `keyword_density` scorer is the density counterpart of
 `word_count`: it passes when the output's keyword density falls in
@@ -5773,7 +5808,7 @@ make demo    # run both example suites through the CLI
   negation consistency checks against `unique_words` pinned
   in tests.~~
   (done in v1.42.0)
-- `not_sentence_count` scorer: the outside-the-bounds
+- ~~`not_sentence_count` scorer: the outside-the-bounds
   counterpart of `sentence_count` on the bare output — it
   checks that the output's sentence count falls outside the
   bounded range (below `min` or above `max`), all-or-nothing
@@ -5782,4 +5817,19 @@ make demo    # run both example suites through the CLI
   non-integer or negative bound, `min` above `max`, or
   neither bound given rejected as a scorer error, and
   negation consistency checks against `sentence_count`
-  pinned in tests.
+  pinned in tests.~~
+  (done in v1.43.0)
+- `not_keyword_density` scorer: the outside-the-bounds
+  counterpart of `keyword_density` on the bare output — it
+  checks that the output's keyword density falls outside the
+  bounded range (below `min` or above `max`), all-or-nothing
+  scoring complementing `keyword_density` (where that scorer
+  gives partial credit inside the approach to the band), an
+  optional `"ignore_case": true` case-folding words and
+  keywords before comparing like `keyword_density`, an empty
+  or missing `keywords` list, a non-string or multi-word
+  keyword, a non-numeric bound, a bound outside [0, 1], `min`
+  above `max`, neither bound given, or a non-boolean
+  `ignore_case` rejected as a scorer error, and negation
+  consistency checks against `keyword_density` pinned in
+  tests.

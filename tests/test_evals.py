@@ -4004,6 +4004,267 @@ class TestSentenceCountScorer(unittest.TestCase):
             )
 
 
+
+class TestNotSentenceCountScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_sentence_count", "min": 3, "max": 5}),
+            "One. Two.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("sentence count 2 below minimum 3", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_sentence_count", "min": 1, "max": 2}),
+            "One. Two. Three.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("sentence count 3 above maximum 2", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_sentence_count", "min": 2, "max": 3}),
+            "One. Two.",
+        )
+        self.assertFalse(ok)
+        self.assertIn(
+            "sentence count 2 within [min 2, max 3]", detail
+        )
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # Exactly on either bound is inside the band, exactly
+        # where sentence_count passes.
+        for output in ("One. Two.", "One. Two. Three."):
+            ok, _, score = score_case(
+                _case(
+                    {"type": "not_sentence_count", "min": 2, "max": 3}
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+        ok, _, score = score_case(
+            _case({"type": "not_sentence_count", "min": 2, "max": 2}),
+            "One. Two.",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_only(self):
+        ok, _, score = score_case(
+            _case({"type": "not_sentence_count", "min": 3}),
+            "Just one.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("One. Two. Three.", "One. Two. Three. Four."):
+            ok, detail, score = score_case(
+                _case({"type": "not_sentence_count", "min": 3}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no maximum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_only(self):
+        ok, _, score = score_case(
+            _case({"type": "not_sentence_count", "max": 1}),
+            "One. Two.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("Just one.", "   "):
+            ok, detail, score = score_case(
+                _case({"type": "not_sentence_count", "max": 1}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no minimum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_min_zero_always_fails(self):
+        # No sentence count falls below zero, so sentence_count
+        # with a min of 0 passes every output and this never
+        # passes.
+        for output in ("", "   ", "One.", "One. Two. Three."):
+            ok, _, score = score_case(
+                _case({"type": "not_sentence_count", "min": 0}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_zero_passes_any_sentence(self):
+        ok, _, score = score_case(
+            _case({"type": "not_sentence_count", "max": 0}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_sentence_count", "max": 0}),
+            "One sentence here.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_empty_output_below_minimum_passes(self):
+        # Punctuation alone is no sentence either.
+        for output in ("   ", "..."):
+            ok, detail, score = score_case(
+                _case({"type": "not_sentence_count", "min": 2}),
+                output,
+            )
+            self.assertTrue(ok, output)
+            self.assertIn(
+                "sentence count 0 below minimum 2", detail
+            )
+            self.assertEqual(score, 1.0, output)
+
+    def test_unterminated_sentence_counts(self):
+        # No terminal punctuation: still one sentence, inside a
+        # [1, 1] band and below a min of 2.
+        ok, _, score = score_case(
+            _case({"type": "not_sentence_count", "min": 1, "max": 1}),
+            "Hello world",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_sentence_count", "min": 2}),
+            "Hello world",
+        )
+        self.assertTrue(ok)
+        self.assertIn("sentence count 1 below minimum 2", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_mixed_terminators_count(self):
+        ok, _, score = score_case(
+            _case({"type": "not_sentence_count", "min": 3, "max": 3}),
+            "Really? Yes! Absolutely.",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_repeated_punctuation_is_one_terminator(self):
+        # "Wait... Really?" is two sentences, not four: inside a
+        # [2, 2] band, below a min of 3.
+        ok, _, score = score_case(
+            _case({"type": "not_sentence_count", "min": 2, "max": 2}),
+            "Wait... Really?",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_sentence_count", "min": 3}),
+            "Wait... Really?",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_abbreviation_counts_naively_like_sentence_count(self):
+        # The split knows nothing about abbreviations:
+        # "Mr. Smith went home." is two sentences.
+        ok, detail, score = score_case(
+            _case({"type": "not_sentence_count", "min": 3}),
+            "Mr. Smith went home.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("sentence count 2 below minimum 3", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_integral_float_bound_accepted(self):
+        ok, _, score = score_case(
+            _case({"type": "not_sentence_count", "min": 3.0}),
+            "One. Two.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_sentence_count"}), "One. Two."
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_sentence_count", "min": 3, "max": 1}
+                ),
+                "One. Two.",
+            )
+
+    def test_negative_bound_raises(self):
+        for spec in ({"min": -1}, {"max": -1}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case({"type": "not_sentence_count", **spec}),
+                    "One.",
+                )
+
+    def test_non_integer_bound_raises(self):
+        for spec in ({"min": 1.5}, {"max": "2"}, {"min": True}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case({"type": "not_sentence_count", **spec}),
+                    "One.",
+                )
+
+    def test_negates_sentence_count(self):
+        # The pass verdict negates sentence_count on the same
+        # bounds for every output; the score is all-or-nothing,
+        # so it does not simply complement sentence_count's
+        # partial credit outside the band.
+        outputs = ["", "   ", "...", "Hello world", "One.",
+                   "One. Two.", "One. Two. Three.",
+                   "One. Two. Three. Four.", "Wait... Really?",
+                   "Mr. Smith went home."]
+        for bounds in ({"min": 2, "max": 3}, {"min": 2},
+                       {"max": 2}, {"min": 0}, {"max": 0},
+                       {"min": 2, "max": 2}):
+            for output in outputs:
+                sc_ok, _, sc_score = score_case(
+                    _case({"type": "sentence_count", **bounds}),
+                    output,
+                )
+                ok, _, score = score_case(
+                    _case({"type": "not_sentence_count", **bounds}),
+                    output,
+                )
+                self.assertEqual(
+                    ok, not sc_ok, (bounds, output)
+                )
+                self.assertEqual(
+                    score, 1.0 if ok else 0.0, (bounds, output)
+                )
+                if sc_ok:
+                    self.assertEqual(
+                        sc_score, 1.0, (bounds, output)
+                    )
+                    self.assertEqual(
+                        score, 0.0, (bounds, output)
+                    )
+        # Outside the band sentence_count still earns partial
+        # credit where this scorer earns the full weight.
+        _, _, sc_score = score_case(
+            _case({"type": "sentence_count", "min": 2}),
+            "Only one.",
+        )
+        self.assertAlmostEqual(sc_score, 0.5)
+        ok, _, score = score_case(
+            _case({"type": "not_sentence_count", "min": 2}),
+            "Only one.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+
 class TestKeywordDensityScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # 4 keyword hits in 8 words: density 0.5.
