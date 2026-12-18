@@ -6826,6 +6826,267 @@ class TestJsonPathNumericScorer(unittest.TestCase):
             self.assertAlmostEqual(numeric[2], ranged[2])
 
 
+
+class TestJsonPathNotNumericScorer(unittest.TestCase):
+    def _spec(self, **kw):
+        spec = {"type": "json_path_not_numeric", "path": "$.result.score",
+                "min": 80, "max": 100}
+        spec.update(kw)
+        return spec
+
+    def test_below_min_passes(self):
+        ok, detail, score = score_case(
+            _case(self._spec()), '{"result": {"score": 70}}'
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.result.score", detail)
+        self.assertIn("below minimum", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_max_passes(self):
+        ok, detail, score = score_case(
+            _case(self._spec()), '{"result": {"score": 110}}'
+        )
+        self.assertTrue(ok)
+        self.assertIn("above maximum", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_in_range_fails_with_zero(self):
+        # All-or-nothing: inside the band scores 0.0 however
+        # close to its edge the value sits.
+        ok, detail, score = score_case(
+            _case(self._spec()), '{"result": {"score": 99}}'
+        )
+        self.assertFalse(ok)
+        self.assertIn("within", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_are_inside(self):
+        for value in (80, 100):
+            ok, _, score = score_case(
+                _case(self._spec()),
+                json.dumps({"result": {"score": value}}),
+            )
+            self.assertFalse(ok, value)
+            self.assertEqual(score, 0.0, value)
+
+    def test_just_outside_boundaries_passes(self):
+        for value in (79.9, 100.1):
+            ok, _, score = score_case(
+                _case(self._spec()),
+                json.dumps({"result": {"score": value}}),
+            )
+            self.assertTrue(ok, value)
+            self.assertEqual(score, 1.0, value)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case({"type": "json_path_not_numeric",
+                   "path": "items[0].price", "min": 0, "max": 10}),
+            '{"items": [{"price": 12.5}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_single_bound_floor(self):
+        spec = {"type": "json_path_not_numeric", "path": "$.n", "min": 10}
+        ok, _, score = score_case(_case(spec), '{"n": 5}')
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(_case(spec), '{"n": 12}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_single_bound_ceiling(self):
+        spec = {"type": "json_path_not_numeric", "path": "$.n", "max": 10}
+        ok, _, _ = score_case(_case(spec), '{"n": 15}')
+        self.assertTrue(ok)
+        ok, _, _ = score_case(_case(spec), '{"n": 5}')
+        self.assertFalse(ok)
+
+    def test_negative_bounds(self):
+        spec = {"type": "json_path_not_numeric", "path": "$.n",
+                "min": -10, "max": -1}
+        ok, _, _ = score_case(_case(spec), '{"n": 0}')
+        self.assertTrue(ok)
+        ok, _, _ = score_case(_case(spec), '{"n": -5}')
+        self.assertFalse(ok)
+
+    def test_tolerance_widens_band(self):
+        # Tolerance widens the band it must fall outside, so a
+        # value just past max still fails here, exactly where
+        # json_path_numeric passes it.
+        spec = {"type": "json_path_not_numeric", "path": "$.n",
+                "min": 0, "max": 100, "tolerance": 2}
+        ok, _, score = score_case(_case(spec), '{"n": 101}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(_case(spec), '{"n": 103}')
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, _ = score_case(_case(spec), '{"n": -3}')
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(_case(self._spec()), "{not json")
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_numeric",
+                   "path": "$.missing", "min": 0}),
+            '{"total": 1}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_number_value_fails(self):
+        for value in ('"42"', "true", "null", "[42]", '{"x": 1}'):
+            ok, detail, score = score_case(
+                _case({"type": "json_path_not_numeric",
+                       "path": "$.n", "min": 0}),
+                '{"n": %s}' % value,
+            )
+            self.assertFalse(ok, value)
+            self.assertIn("number", detail, value)
+            self.assertEqual(score, 0.0, value)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_not_numeric", "min": 0}),
+                '{"n": 1}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_not_numeric",
+                       "path": "$.a..b", "min": 0}),
+                '{"a": {}}',
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_not_numeric", "path": "$.n"}),
+                '{"n": 1}',
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_not_numeric", "path": "$.n",
+                       "min": 100, "max": 0}),
+                '{"n": 50}',
+            )
+
+    def test_non_numeric_bound_raises(self):
+        for bound in ("low", True, [0]):
+            with self.assertRaises(ValueError, msg=repr(bound)):
+                score_case(
+                    _case({"type": "json_path_not_numeric",
+                           "path": "$.n", "min": bound}),
+                    '{"n": 1}',
+                )
+
+    def test_bad_tolerance_raises(self):
+        for bad in (-1, "0.1", True, float("nan"), float("inf")):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                score_case(
+                    _case({"type": "json_path_not_numeric",
+                           "path": "$.n", "min": 0, "max": 100,
+                           "tolerance": bad}),
+                    '{"n": 50}',
+                )
+
+    def test_negates_json_path_numeric(self):
+        # On a numeric value the pass verdict negates
+        # json_path_numeric on the same path and bounds, and
+        # the score is all-or-nothing where that scorer gives
+        # partial credit. Invalid JSON, a missing path, and a
+        # non-number fail both, pinned separately above.
+        specs = (
+            {"min": 80, "max": 100},
+            {"min": 0, "max": 100, "tolerance": 2},
+            {"min": 10},
+            {"max": 10},
+            {"min": -10, "max": -1},
+            {"min": 42, "max": 42},
+        )
+        values = (-20, -10, -5, 0, 5, 10, 42, 79.9, 80, 99, 100, 101, 103, 150)
+        for bounds in specs:
+            for value in values:
+                output = json.dumps({"n": value})
+                positive = score_case(
+                    _case({"type": "json_path_numeric",
+                           "path": "$.n", **bounds}),
+                    output,
+                )
+                negated = score_case(
+                    _case({"type": "json_path_not_numeric",
+                           "path": "$.n", **bounds}),
+                    output,
+                )
+                self.assertEqual(
+                    negated[0], not positive[0], (bounds, value)
+                )
+                self.assertIn(negated[2], (0.0, 1.0), (bounds, value))
+                self.assertEqual(
+                    negated[2], 1.0 if negated[0] else 0.0,
+                    (bounds, value),
+                )
+
+    def test_agrees_with_not_range_on_the_same_value(self):
+        # The same number scored the same way: the JSON field
+        # here and the bare number under not_range must give
+        # the same verdict and all-or-nothing score.
+        for value in (-5, 0, 42, 100, 150):
+            for bounds in ({"min": 0, "max": 100},
+                           {"min": 0, "max": 100, "tolerance": 2},
+                           {"min": 10}, {"max": 10}):
+                negated = score_case(
+                    _case({"type": "json_path_not_numeric",
+                           "path": "$.total", **bounds}),
+                    json.dumps({"total": value}),
+                )
+                bare = score_case(
+                    _case({"type": "not_range", **bounds}), str(value)
+                )
+                self.assertEqual(
+                    negated[0], bare[0], (bounds, value)
+                )
+                self.assertEqual(
+                    negated[2], bare[2], (bounds, value)
+                )
+
+    def test_flows_through_suite_json(self):
+        suite = Suite.from_dict(
+            {
+                "name": "json-path-not-numeric-demo",
+                "cases": [
+                    {
+                        "id": "escaped",
+                        "prompt": "Return a confidence outside [0, 1].",
+                        "scorer": {
+                            "type": "json_path_not_numeric",
+                            "path": "$.confidence",
+                            "min": 0,
+                            "max": 1,
+                        },
+                    }
+                ],
+            }
+        )
+        report = run_suite(
+            suite, lambda prompt: '{"confidence": 1.5}'
+        )
+        self.assertEqual(report.passed, 1)
+        self.assertEqual(report.results[0].score, 1.0)
+
+
 class TestJsonPathCountScorer(unittest.TestCase):
     def test_array_in_range_passes(self):
         ok, detail, score = score_case(

@@ -59,6 +59,8 @@ Design
       {"type": "json_path", "path": "$.result.total", "expected": 42}
       {"type": "json_path_not_exact", "path": "$.result.status",
        "expected": "failed"}
+      {"type": "json_path_not_numeric", "path": "$.result.score",
+       "min": 80, "max": 100}
       {"type": "json_path_not_exists", "path": "$.result.error"}
       {"type": "json_path_count", "path": "$.items", "min": 2, "max": 5}
       {"type": "json_path_not_count", "path": "$.items", "min": 2, "max": 5}
@@ -3547,6 +3549,90 @@ def score_json_path_numeric(
         f"{path} = {got} {side} {bound} (score {score:.2f})",
         score,
     )
+
+def score_json_path_not_numeric(
+    output: str,
+    path: str,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+    tolerance: float = 0.0,
+) -> tuple:
+    """Pass when the number at ``path`` in the output JSON falls
+    outside ``[min, max]``.
+
+    The outside-the-bounds counterpart of
+    ``score_json_path_numeric``: where that scorer checks that a
+    numeric value at a path falls in a bounded range, this one
+    checks that it does not — a score field that must not settle
+    in the mid-range, a confidence that must escape [0, 1] to
+    flag a broken answer, a latency field that must fall under
+    or over a safe band rather than inside it. The path is the
+    same dotted language ``json_path`` uses (optional ``$``
+    prefix, ``[n]`` array indices), so ``$.result.score`` and
+    ``items[0].price`` both work. At least one bound is
+    required, and a missing bound is unbounded on that side, so
+    ``{"min": 80}`` passes only below eighty and ``{"max": 100}``
+    passes only above a hundred; bounds may be negative, and may
+    be integers or floats. An optional ``tolerance`` widens the
+    band the same way it does for ``json_path_numeric`` — the
+    value must fall outside ``[min - tolerance, max +
+    tolerance]`` — so a float answer close to the range still
+    fails here, exactly where ``json_path_numeric`` passes it.
+    An output that is not valid JSON fails with a score of 0.0
+    rather than passing, a missing key or index fails the same
+    way, and a value at the path that is not a number — a
+    string, a bool, null, an object — fails too, because a bool
+    is never accepted as a number; on those inputs this is not
+    a bare negation of ``json_path_numeric``, which also fails
+    them. The score is all-or-nothing, complementing
+    ``json_path_numeric`` on a numeric value: 1.0 when the
+    value falls outside the widened band, 0.0 when it falls
+    inside, where ``json_path_numeric`` gives partial credit on
+    the approach to the band. A missing ``path``, a malformed
+    path, a non-numeric bound, ``min`` above ``max``, neither
+    bound given, or a non-numeric, negative, NaN, or infinite
+    ``tolerance`` is a scorer error. On a numeric value the
+    pass verdict negates ``json_path_numeric`` on the same path
+    and bounds, and the same number scored the same way agrees
+    with ``not_range`` on the bare number — those consistency
+    checks are pinned in the tests.
+    """
+    tolerance = _validate_tolerance(tolerance, "json_path_not_numeric")
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "json_path_not_numeric scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "json_path_not_numeric scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if isinstance(extracted, bool) or not isinstance(extracted, (int, float)):
+        return (
+            False,
+            f"expected {path} to be a number, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    got = float(extracted)
+    eff_min = None if minimum is None else minimum - tolerance
+    eff_max = None if maximum is None else maximum + tolerance
+    if eff_min is not None and got < eff_min:
+        return True, f"{path} = {got} below minimum {eff_min}", 1.0
+    if eff_max is not None and got > eff_max:
+        return True, f"{path} = {got} above maximum {eff_max}", 1.0
+    lo = f"min {eff_min}" if eff_min is not None else "no minimum"
+    hi = f"max {eff_max}" if eff_max is not None else "no maximum"
+    return False, f"{path} = {got} within [{lo}, {hi}]", 0.0
 
 
 def score_json_path_count(
@@ -7538,6 +7624,8 @@ SCORER_TYPES = (
      "the value at the JSON path does not equal the expected value"),
     ("json_path_numeric", {"path": "$.result.score", "min": 80, "max": 100},
      "the number at the JSON path falls in a bounded range"),
+    ("json_path_not_numeric", {"path": "$.result.score", "min": 80, "max": 100},
+     "the number at the JSON path falls outside the bounded range"),
     ("json_path_count", {"path": "$.items", "min": 2, "max": 5},
      "the number of items at the JSON path falls in a bounded range"),
     ("json_path_not_count", {"path": "$.items", "min": 2, "max": 5},
@@ -8229,6 +8317,27 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_json_path_numeric(
+            output,
+            str(spec["path"]),
+            minimum,
+            maximum,
+            spec.get("tolerance", 0.0),
+        )
+    if kind == "json_path_not_numeric":
+        if "path" not in spec:
+            raise ValueError("json_path_not_numeric scorer requires a 'path'")
+        minimum = _as_range_bound(spec, "min", kind)
+        maximum = _as_range_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "json_path_not_numeric scorer requires at least one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "json_path_not_numeric scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_json_path_not_numeric(
             output,
             str(spec["path"]),
             minimum,
