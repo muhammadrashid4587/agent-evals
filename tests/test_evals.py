@@ -8332,6 +8332,299 @@ class TestTypeTokenRatioScorer(unittest.TestCase):
             )
 
 
+class TestNotTypeTokenRatioScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # "same same same" — 1 distinct of 3 words: 0.333,
+        # below the 0.5 minimum of the band.
+        ok, detail, score = score_case(
+            _case({"type": "not_type_token_ratio", "min": 0.5, "max": 0.9}),
+            "same same same",
+        )
+        self.assertTrue(ok)
+        self.assertIn(
+            "type-token ratio 0.333 (1 of 3 words), below minimum 0.5",
+            detail,
+        )
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # Every word different: a ratio of 1.0, above the
+        # 0.9 maximum of the band.
+        ok, detail, score = score_case(
+            _case({"type": "not_type_token_ratio", "min": 0.5, "max": 0.9}),
+            "one two three",
+        )
+        self.assertTrue(ok)
+        self.assertIn(
+            "type-token ratio 1.000 (3 of 3 words), above maximum 0.9",
+            detail,
+        )
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails(self):
+        # "one two three one" — 3 distinct of 4 words: 0.75,
+        # inside [0.5, 0.9], the band type_token_ratio passes.
+        ok, detail, score = score_case(
+            _case({"type": "not_type_token_ratio", "min": 0.5, "max": 0.9}),
+            "one two three one",
+        )
+        self.assertFalse(ok)
+        self.assertIn(
+            "type-token ratio 0.750 (3 of 4 words) "
+            "within [min 0.5, max 0.9]",
+            detail,
+        )
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # The band is inclusive: a ratio of exactly 1.0 is
+        # inside [1.0, 1.0].
+        ok, _, score = score_case(
+            _case({"type": "not_type_token_ratio", "min": 1.0, "max": 1.0}),
+            "one two three",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_only(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_type_token_ratio", "min": 0.5}),
+            "same same same",
+        )
+        self.assertTrue(ok)
+        self.assertIn("below minimum 0.5", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_type_token_ratio", "min": 0.5}),
+            "one two three",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [min 0.5, no maximum]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_type_token_ratio", "max": 0.9}),
+            "one two three",
+        )
+        self.assertTrue(ok)
+        self.assertIn("above maximum 0.9", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_type_token_ratio", "max": 0.9}),
+            "same same same",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [no minimum, max 0.9]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_and_max_one_always_fail(self):
+        # No ratio can fall below zero or above one, so a
+        # lone min of 0 or max of 1 fails for every output.
+        for bounds in ({"min": 0}, {"max": 1}, {"min": 0, "max": 1}):
+            for output in ("one two three", "same same same", "   "):
+                ok, _, score = score_case(
+                    _case({"type": "not_type_token_ratio", **bounds}),
+                    output,
+                )
+                self.assertFalse(ok, (bounds, output))
+                self.assertEqual(score, 0.0, (bounds, output))
+
+    def test_empty_output(self):
+        # No words: a ratio of 0 for this check, so it
+        # passes only below a positive minimum, negating
+        # type_token_ratio there too.
+        ok, detail, score = score_case(
+            _case({"type": "not_type_token_ratio", "min": 0.5}),
+            "   ",
+        )
+        self.assertTrue(ok)
+        self.assertIn(
+            "type-token ratio 0.000 (0 of 0 words), below minimum 0.5",
+            detail,
+        )
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_type_token_ratio", "max": 0.9}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_type_token_ratio", "min": 0, "max": 0}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case_folds_before_deduping(self):
+        # Without ignore_case, "The" and "the" are two
+        # words: 2/3, inside [0.6, 0.7], so this fails.
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_type_token_ratio", "min": 0.6, "max": 0.7}
+            ),
+            "The the the",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        # With ignore_case they fold to one word: 1/3,
+        # below the 0.6 minimum, so this passes.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_type_token_ratio",
+                    "min": 0.6,
+                    "max": 0.7,
+                    "ignore_case": True,
+                }
+            ),
+            "The the the",
+        )
+        self.assertTrue(ok)
+        self.assertIn("type-token ratio 0.333 (1 of 3 words)", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_tokenization_is_naive_about_punctuation(self):
+        # "hello," and "hello" are different tokens, so the
+        # ratio is 1.0, above a 0.9 maximum, like
+        # type_token_ratio.
+        ok, detail, score = score_case(
+            _case({"type": "not_type_token_ratio", "max": 0.9}),
+            "hello, hello",
+        )
+        self.assertTrue(ok)
+        self.assertIn("type-token ratio 1.000 (2 of 2 words)", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_type_token_ratio"}), "One. Two."
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_type_token_ratio", "min": 0.9, "max": 0.5}
+                ),
+                "One. Two.",
+            )
+
+    def test_non_numeric_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_type_token_ratio", "min": "high"}),
+                "One.",
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_type_token_ratio", "min": True}),
+                "One.",
+            )
+
+    def test_bound_outside_unit_interval_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_type_token_ratio", "min": 1.5}),
+                "One.",
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_type_token_ratio", "max": -0.1}),
+                "One.",
+            )
+
+    def test_non_finite_bound_raises(self):
+        for bound in (float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                score_case(
+                    _case({"type": "not_type_token_ratio", "min": bound}),
+                    "One.",
+                )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_type_token_ratio",
+                        "min": 0.5,
+                        "ignore_case": "true",
+                    }
+                ),
+                "One.",
+            )
+
+    def test_negates_type_token_ratio(self):
+        # The pass verdict negates type_token_ratio on the
+        # same bounds, for empty and non-empty outputs
+        # alike, with and without ignore_case; the score is
+        # all-or-nothing where type_token_ratio gives
+        # partial credit outside the band.
+        outputs = [
+            "one two three one",
+            "one two three",
+            "same same same",
+            "The the the",
+            "   ",
+        ]
+        bound_sets = [
+            {"min": 0.5, "max": 0.9},
+            {"min": 0.6, "max": 0.7},
+            {"min": 0.8},
+            {"max": 0.8},
+            {"min": 0},
+            {"max": 1},
+            {"min": 0, "max": 0},
+            {"min": 1.0, "max": 1.0},
+        ]
+        for output in outputs:
+            for bounds in bound_sets:
+                for extra in ({}, {"ignore_case": True}):
+                    ok, _, _ = score_case(
+                        _case(
+                            {"type": "type_token_ratio", **bounds, **extra}
+                        ),
+                        output,
+                    )
+                    not_ok, _, not_score = score_case(
+                        _case(
+                            {
+                                "type": "not_type_token_ratio",
+                                **bounds,
+                                **extra,
+                            }
+                        ),
+                        output,
+                    )
+                    self.assertEqual(
+                        not_ok, not ok, (output, bounds, extra)
+                    )
+                    self.assertEqual(
+                        not_score,
+                        1.0 if not_ok else 0.0,
+                        (output, bounds, extra),
+                    )
+        # Outside the band type_token_ratio still earns
+        # partial credit (0.5 of a 0.8 minimum), while this
+        # scorer is all-or-nothing.
+        _, _, score = score_case(
+            _case({"type": "type_token_ratio", "min": 0.8}),
+            "one two one one",
+        )
+        self.assertAlmostEqual(score, 0.625)
+        ok, _, score = score_case(
+            _case({"type": "not_type_token_ratio", "min": 0.8}),
+            "one two one one",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+
 class TestHapaxRatioScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # "one two three one" — only "two" and "three" are used
