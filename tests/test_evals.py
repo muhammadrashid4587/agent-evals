@@ -19195,6 +19195,246 @@ class TestJsonPathAvgSentenceLengthScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathNotAvgSentenceLengthScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # 4 words in 2 sentences: average 2, below a 3 minimum.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 3, "max": 4}),
+            '{"summary": "Short one. Short two."}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("average sentence length 2.00", detail)
+        self.assertIn("below minimum 3", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # 10 words in 2 sentences: average 5, above a 4 maximum.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 3, "max": 4}),
+            '{"summary": "One two three four five. Six seven eight nine ten."}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("average sentence length 5.00", detail)
+        self.assertIn("above maximum 4", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails_all_or_nothing(self):
+        # 7 words in 2 sentences: average 3.5, inside [3, 4]; no
+        # partial credit, unlike json_path_avg_sentence_length.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 3, "max": 4}),
+            '{"summary": "One two three. Four five six seven."}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("average sentence length 3.50", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # Averages exactly at min and exactly at max are inside.
+        for value in (
+            "One two three. Four five six.",
+            "One two three four. Five six seven eight.",
+        ):
+            with self.subTest(value=value):
+                ok, _, score = score_case(
+                    _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 3, "max": 4}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertFalse(ok)
+                self.assertEqual(score, 0.0)
+
+    def test_min_only_passes_below_and_fails_at_or_above(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 3}),
+            '{"summary": "Short one. Short two."}',
+        )
+        self.assertTrue(ok); self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 3}),
+            '{"summary": "One two three four five. Six seven eight nine ten."}',
+        )
+        self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_max_only_passes_above_and_fails_at_or_below(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "max": 4}),
+            '{"summary": "One two three four five. Six seven eight nine ten."}',
+        )
+        self.assertTrue(ok); self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "max": 4}),
+            '{"summary": "Short one. Short two."}',
+        )
+        self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_min_zero_always_fails(self):
+        for value in ("", "One.", "One two three. Four five six."):
+            with self.subTest(value=value):
+                ok, _, score = score_case(
+                    _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 0}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_max_zero_passes_any_sentence_and_fails_empty(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "max": 0}),
+            '{"summary": "Hello world"}',
+        )
+        self.assertTrue(ok); self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "max": 0}),
+            '{"summary": "   "}',
+        )
+        self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_no_sentences_passes_below_positive_minimum(self):
+        # No sentences is an average of 0, below a positive min.
+        for value in ("", "   ", "..."):
+            with self.subTest(value=value):
+                ok, detail, score = score_case(
+                    _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 2}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertTrue(ok)
+                self.assertIn("average sentence length 0.00", detail)
+                self.assertEqual(score, 1.0)
+
+    def test_unterminated_mixed_and_repeated_punctuation(self):
+        # Unterminated trailing sentence counts: 3 words in 2
+        # sentences, average 1.5, below a 2 minimum.
+        ok, detail, _ = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 2}),
+            '{"summary": "Ready? Almost there"}',
+        )
+        self.assertTrue(ok); self.assertIn("average sentence length 1.50", detail)
+        # Mixed terminators: 3 words in 3 sentences, average 1.
+        ok, detail, _ = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 2}),
+            '{"summary": "Really? Yes! Absolutely."}',
+        )
+        self.assertTrue(ok); self.assertIn("average sentence length 1.00", detail)
+        # Repeated punctuation is one terminator: two one-word
+        # sentences, average 1.
+        ok, detail, _ = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 2}),
+            '{"summary": "Wait... Really?"}',
+        )
+        self.assertTrue(ok); self.assertIn("average sentence length 1.00", detail)
+        # Naive abbreviation split: "Mr. Smith went home." is two
+        # sentences of 1 and 3 words, average 2.
+        ok, detail, _ = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "max": 1}),
+            '{"summary": "Mr. Smith went home."}',
+        )
+        self.assertTrue(ok); self.assertIn("average sentence length 2.00", detail)
+        # Glued token counts in its own sentence: "one...two" is
+        # two one-word sentences, average 1.
+        ok, detail, _ = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 2}),
+            '{"summary": "one...two"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("average sentence length 1.00", detail)
+        self.assertIn("2 sentence(s)", detail)
+
+    def test_bare_path_and_array_index(self):
+        # 5 words in 2 sentences: average 2.5, below a 3 minimum.
+        ok, _, _ = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "items[0].title", "min": 3}),
+            '{"items": [{"title": "One two. Three four five."}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 2}),
+            "{not json",
+        )
+        self.assertFalse(ok); self.assertIn("not valid JSON", detail); self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_avg_sentence_length", "path": "$.missing", "min": 2}),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok); self.assertIn("missing", detail); self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        for value in ("42", "true", "null", '["One."]', '{"a": 1}'):
+            with self.subTest(value=value):
+                ok, detail, score = score_case(
+                    _case({"type": "json_path_not_avg_sentence_length", "path": "$.v", "min": 1}),
+                    '{"v": ' + value + "}",
+                )
+                self.assertFalse(ok); self.assertIn("string", detail); self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_avg_sentence_length", "min": 2}), '{"summary": "One two."}')
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_avg_sentence_length", "path": "$.summary"}), '{"summary": "One two."}')
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": 4, "max": 3}), '{"summary": "One two."}')
+
+    def test_negative_and_non_integer_bound_raises(self):
+        for bound in (-1, 1.5, "2", True):
+            with self.subTest(bound=bound):
+                with self.assertRaises(ValueError):
+                    score_case(_case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", "min": bound}), '{"summary": "One."}')
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_avg_sentence_length", "path": "$.a..b", "min": 1}), '{"a": {}}')
+
+    def test_negates_json_path_avg_sentence_length(self):
+        for value, bounds in (
+            ("Short one. Short two.", {"min": 3, "max": 4}),
+            ("One two three. Four five six seven.", {"min": 3, "max": 4}),
+            ("One two three four five. Six seven eight nine ten.", {"min": 3, "max": 4}),
+            ("", {"min": 1}),
+            ("", {"max": 5}),
+            ("One two.", {"max": 0}),
+            ("", {"max": 0}),
+            ("One two.", {"min": 0}),
+            ("Wait... Really?", {"min": 2}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                output = '{"summary": ' + json.dumps(value) + "}"
+                not_ok, _, not_score = score_case(
+                    _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", **bounds}), output)
+                ok, _, _ = score_case(
+                    _case({"type": "json_path_avg_sentence_length", "path": "$.summary", **bounds}), output)
+                self.assertEqual(not_ok, not ok)
+                self.assertEqual(not_score, 1.0 if not_ok else 0.0)
+
+    def test_agrees_with_not_avg_sentence_length_on_the_bare_string(self):
+        for value, bounds in (
+            ("Short one. Short two.", {"min": 3, "max": 4}),
+            ("One two three. Four five six seven.", {"min": 3, "max": 4}),
+            ("Only one.", {"min": 3}),
+            ("", {"min": 1}),
+            ("One two three four. Five six seven eight.", {"max": 2}),
+            ("Hello world", {"min": 3}),
+            ("Wait... Really?", {"min": 2}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case({"type": "json_path_not_avg_sentence_length", "path": "$.summary", **bounds}),
+                    '{"summary": ' + json.dumps(value) + "}")
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_avg_sentence_length", **bounds}), value)
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestJsonPathSentenceLengthVarianceScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # 2 and 4 words in 2 sentences: variance 1.0.

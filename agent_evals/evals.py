@@ -6568,6 +6568,103 @@ def score_json_path_avg_sentence_length(
     return passed, f"{detail} at {path}", score
 
 
+def score_json_path_not_avg_sentence_length(
+    output: str,
+    path: str,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON has an
+    average words per sentence outside ``[min, max]``.
+
+    The outside-the-bounds counterpart of
+    ``score_json_path_avg_sentence_length``: where that scorer
+    checks that a string at a path has sentences of a bounded
+    average length, this one checks that it does not — a summary
+    that must read either in short punches or in long flowing
+    sentences rather than settle into a middling pace, a reply
+    that must fall under or over an average-length band rather
+    than inside it. The average is measured the same way
+    ``json_path_avg_sentence_length`` measures it: sentences are
+    split exactly like ``sentence_count`` (see
+    :func:`_split_sentences`), and words are the
+    whitespace-separated tokens of each sentence, counted the
+    same way ``word_count`` counts words — so a token glued to
+    its neighbour by punctuation with no space between them
+    still counts inside its own sentence (``"one...two"`` is
+    two one-word sentences, not one word in two sentences). The
+    split inherits ``sentence_count``'s naive abbreviation
+    behaviour: ``"Mr. Smith went home."`` counts as two
+    sentences. The path is the same dotted language
+    ``json_path`` uses (optional ``$`` prefix, ``[n]`` array
+    indices), so ``$.summary`` and ``items[0].title`` both
+    work. At least one bound is required, and a missing bound
+    is unbounded on that side, so ``{"min": 8}`` passes only
+    below that average and ``{"max": 25}`` passes only above
+    it; bounds are non-negative integers, since a word count
+    per sentence is a whole number. A ``min`` of 0 with no
+    ``max`` always fails on a string value, because
+    ``json_path_avg_sentence_length`` passes it for every
+    average: no average can fall below zero. A value with no
+    sentences has an average of 0 for this check, so it passes
+    only when that falls below a positive ``min``, negating
+    ``json_path_avg_sentence_length`` there too. An output that
+    is not valid JSON fails with a score of 0.0 rather than
+    passing, a missing key or index fails the same way, and a
+    value at the path that is not a string — a number, a bool,
+    null, an object — fails too, because only a string has
+    sentences to measure, so a number ``42`` has no average
+    sentence length even though its string form would be one
+    word; on those inputs this is not a bare negation of
+    ``json_path_avg_sentence_length``, which also fails them.
+    The score is all-or-nothing, complementing
+    ``json_path_avg_sentence_length`` on a string value: 1.0
+    when the average falls outside the band, 0.0 when it falls
+    inside, where ``json_path_avg_sentence_length`` gives
+    partial credit on the approach to the band. Case is
+    irrelevant to counting words and sentences, so there is no
+    ``ignore_case`` option, like
+    ``json_path_avg_sentence_length``. A missing ``path``, a
+    malformed path, a non-integer or negative bound, ``min``
+    above ``max``, or neither bound given is a scorer error.
+    On a string value the pass verdict negates
+    ``json_path_avg_sentence_length`` on the same path and
+    bounds, and the same string scored the same way agrees
+    with ``not_avg_sentence_length`` on the bare string — both
+    consistency checks are pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "json_path_not_avg_sentence_length scorer requires at "
+            "least one of 'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "json_path_not_avg_sentence_length scorer requires "
+            "'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    passed, detail, score = score_not_avg_sentence_length(
+        extracted, minimum, maximum
+    )
+    return passed, f"{detail} at {path}", score
+
+
 def score_json_path_sentence_length_variance(
     output: str,
     path: str,
@@ -9018,6 +9115,8 @@ SCORER_TYPES = (
      "the string at the JSON path has a number of sentences outside the bounded range"),
     ("json_path_avg_sentence_length", {"path": "$.summary", "min": 8, "max": 25},
      "the average words per sentence of the string at the JSON path falls in a bounded range"),
+    ("json_path_not_avg_sentence_length", {"path": "$.summary", "min": 8, "max": 25},
+     "the average words per sentence of the string at the JSON path falls outside the bounded range"),
     ("json_path_sentence_length_variance", {"path": "$.summary", "min": 1, "max": 4},
      "the sentence-length variance of the string at the JSON path falls in a bounded range"),
     ("json_path_avg_word_length", {"path": "$.summary", "min": 4, "max": 8},
@@ -10364,6 +10463,30 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_json_path_avg_sentence_length(
+            output,
+            str(spec["path"]),
+            minimum,
+            maximum,
+        )
+    if kind == "json_path_not_avg_sentence_length":
+        if "path" not in spec:
+            raise ValueError(
+                "json_path_not_avg_sentence_length scorer requires a 'path'"
+            )
+        minimum = _as_length_bound(spec, "min", kind)
+        maximum = _as_length_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "json_path_not_avg_sentence_length scorer requires at "
+                "least one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "json_path_not_avg_sentence_length scorer requires "
+                "'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_json_path_not_avg_sentence_length(
             output,
             str(spec["path"]),
             minimum,
