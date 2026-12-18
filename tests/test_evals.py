@@ -5328,6 +5328,302 @@ class TestAvgSentenceLengthScorer(unittest.TestCase):
             )
 
 
+
+class TestNotAvgSentenceLengthScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # 4 words in 2 sentences: average 2, below a 3 minimum.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_avg_sentence_length", "min": 3, "max": 4}
+            ),
+            "Short one. Short two.",
+        )
+        self.assertTrue(ok)
+        self.assertIn(
+            "average sentence length 2.00 words "
+            "(4 words in 2 sentence(s))",
+            detail,
+        )
+        self.assertIn("below minimum 3", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # 6 words in 1 sentence: average 6, above a 5 maximum.
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_avg_sentence_length", "min": 3, "max": 5}
+            ),
+            "One two three four five six.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("average sentence length 6.00", detail)
+        self.assertIn("above maximum 5", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails(self):
+        # 7 words in 2 sentences: average 3.5, inside [3, 4].
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_avg_sentence_length", "min": 3, "max": 4}
+            ),
+            "One two three. Four five six seven.",
+        )
+        self.assertFalse(ok)
+        self.assertIn(
+            "average sentence length 3.50 words "
+            "(7 words in 2 sentence(s)) within [min 3, max 4]",
+            detail,
+        )
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # Average exactly 5 is inside the band, exactly where
+        # avg_sentence_length passes.
+        for bounds in ({"min": 5, "max": 8},
+                       {"min": 3, "max": 5},
+                       {"min": 5, "max": 5}):
+            ok, _, score = score_case(
+                _case({"type": "not_avg_sentence_length", **bounds}),
+                "One two three four five. "
+                "Six seven eight nine ten.",
+            )
+            self.assertFalse(ok, bounds)
+            self.assertEqual(score, 0.0, bounds)
+
+    def test_min_only(self):
+        ok, _, score = score_case(
+            _case({"type": "not_avg_sentence_length", "min": 3}),
+            "Short one. Short two.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("One two three. Four five six.",
+                       "One two three four five six seven."):
+            ok, detail, score = score_case(
+                _case({"type": "not_avg_sentence_length", "min": 3}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no maximum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_only(self):
+        ok, _, score = score_case(
+            _case({"type": "not_avg_sentence_length", "max": 5}),
+            "One two three four five six.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("Short one. Short two.", "   "):
+            ok, detail, score = score_case(
+                _case({"type": "not_avg_sentence_length", "max": 5}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no minimum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_min_zero_always_fails_without_max(self):
+        # No average falls below zero, so avg_sentence_length
+        # with only a min of 0 passes every output and this
+        # never passes.
+        for output in ("", "   ", "...", "Short one.",
+                       "One two three four five six seven."):
+            ok, _, score = score_case(
+                _case({"type": "not_avg_sentence_length", "min": 0}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_zero_passes_any_sentence(self):
+        ok, _, score = score_case(
+            _case({"type": "not_avg_sentence_length", "max": 0}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_avg_sentence_length", "max": 0}),
+            "One sentence here.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_empty_output_below_positive_minimum_passes(self):
+        # No sentences: an average of 0 falls below a positive
+        # minimum. Punctuation alone is no sentence either.
+        for output in ("   ", "..."):
+            ok, detail, score = score_case(
+                _case({"type": "not_avg_sentence_length", "min": 2}),
+                output,
+            )
+            self.assertTrue(ok, output)
+            self.assertIn(
+                "average sentence length 0.00 words "
+                "(0 words in 0 sentence(s))",
+                detail,
+            )
+            self.assertIn("below minimum 2", detail)
+            self.assertEqual(score, 1.0, output)
+        ok, _, score = score_case(
+            _case({"type": "not_avg_sentence_length", "min": 0}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_unterminated_sentence_counts(self):
+        # No terminal punctuation: still one sentence of four
+        # words, above a 3 maximum.
+        ok, _, score = score_case(
+            _case({"type": "not_avg_sentence_length", "max": 3}),
+            "Hello world foo bar",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_mixed_terminators_count(self):
+        # Three two-word sentences: average exactly 2, below a
+        # 3 minimum.
+        ok, _, score = score_case(
+            _case({"type": "not_avg_sentence_length", "min": 3}),
+            "Really now? Yes indeed! Absolutely right.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_repeated_punctuation_is_one_terminator(self):
+        # "Wait... Really?" is two one-word sentences, average
+        # 1, below a 2 minimum.
+        ok, _, score = score_case(
+            _case({"type": "not_avg_sentence_length", "min": 2}),
+            "Wait... Really?",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_abbreviation_is_naive(self):
+        # "Mr. Smith went home." is two sentences ("Mr", "Smith
+        # went home"): 4 words in 2 sentences, average 2, below
+        # a 3 minimum — the same naive split sentence_count
+        # uses, abbreviations and all.
+        ok, _, score = score_case(
+            _case({"type": "not_avg_sentence_length", "min": 3}),
+            "Mr. Smith went home.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_words_counted_within_each_sentence(self):
+        # Punctuation with no space between the words still
+        # splits the sentences, and each sentence's words are
+        # counted inside it: "one...two" is two one-word
+        # sentences, average 1, below a 2 minimum.
+        ok, _, score = score_case(
+            _case({"type": "not_avg_sentence_length", "min": 2}),
+            "one...two",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_avg_sentence_length"}),
+                "One. Two.",
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_avg_sentence_length",
+                        "min": 10,
+                        "max": 5,
+                    }
+                ),
+                "One. Two.",
+            )
+
+    def test_negative_bound_raises(self):
+        for spec in ({"min": -1}, {"max": -1}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case(
+                        {"type": "not_avg_sentence_length", **spec}
+                    ),
+                    "One.",
+                )
+
+    def test_non_integer_bound_raises(self):
+        for spec in ({"min": 2.5}, {"max": "5"}, {"min": True}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case(
+                        {"type": "not_avg_sentence_length", **spec}
+                    ),
+                    "One.",
+                )
+
+    def test_negates_avg_sentence_length(self):
+        # The pass verdict negates avg_sentence_length on the
+        # same bounds for every output; the score is
+        # all-or-nothing, so it does not simply complement
+        # avg_sentence_length's partial credit outside the
+        # band.
+        outputs = ["", "   ", "...", "Short one. Short two.",
+                   "One two three. Four five six seven.",
+                   "One two three four five. "
+                   "Six seven eight nine ten.",
+                   "Hello world foo bar",
+                   "Mr. Smith went home.", "one...two"]
+        for bounds in ({"min": 3, "max": 4}, {"min": 3},
+                       {"max": 3}, {"min": 0}, {"max": 0},
+                       {"min": 5, "max": 5}):
+            for output in outputs:
+                avg_ok, _, avg_score = score_case(
+                    _case(
+                        {"type": "avg_sentence_length", **bounds}
+                    ),
+                    output,
+                )
+                ok, _, score = score_case(
+                    _case(
+                        {
+                            "type": "not_avg_sentence_length",
+                            **bounds,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(ok, not avg_ok, (bounds, output))
+                self.assertEqual(
+                    score, 1.0 if ok else 0.0, (bounds, output)
+                )
+                if avg_ok:
+                    self.assertEqual(
+                        avg_score, 1.0, (bounds, output)
+                    )
+                    self.assertEqual(score, 0.0, (bounds, output))
+        # Outside the band avg_sentence_length still earns
+        # partial credit where this scorer earns the full
+        # weight: average 5 of a 10 minimum is halfway there.
+        _, _, avg_score = score_case(
+            _case({"type": "avg_sentence_length", "min": 10}),
+            "One two three four five. "
+            "Six seven eight nine ten.",
+        )
+        self.assertAlmostEqual(avg_score, 0.5)
+        ok, _, score = score_case(
+            _case({"type": "not_avg_sentence_length", "min": 10}),
+            "One two three four five. "
+            "Six seven eight nine ten.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
 class TestSentenceLengthVarianceScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # Sentences of 2 and 4 words: mean 3, population variance 1.0.

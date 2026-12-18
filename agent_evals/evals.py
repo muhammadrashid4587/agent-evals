@@ -2398,6 +2398,81 @@ def score_avg_sentence_length(
     return True, detail, 1.0
 
 
+def score_not_avg_sentence_length(
+    output: str,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+) -> tuple:
+    """Pass when the output's average words per sentence falls
+    outside ``[min, max]``.
+
+    The outside-the-bounds counterpart of
+    ``score_avg_sentence_length``: where that scorer checks
+    that the output's average words per sentence falls in a
+    bounded range, this one checks that it does not — an
+    answer that must read either in short punches or in long
+    flowing sentences rather than settle into a middling
+    pace, a summary that must fall under or over an
+    average-length band rather than inside it. The average
+    is measured the same way ``avg_sentence_length``
+    measures it: sentences are split exactly like
+    ``sentence_count`` (see :func:`_split_sentences`), and
+    words are the whitespace-separated tokens of each
+    sentence, counted the same way ``word_count`` counts
+    words — so a token glued to its neighbour by punctuation
+    with no space between them still counts inside its own
+    sentence (``"one...two"`` is two one-word sentences, not
+    one word in two sentences). The split inherits
+    ``sentence_count``'s naive abbreviation behaviour:
+    ``"Mr. Smith went home."`` counts as two sentences. At
+    least one bound is required, and a missing bound is
+    unbounded on that side, so ``{"min": 8}`` passes only
+    below that average and ``{"max": 25}`` passes only
+    above it. A ``min`` of 0 with no ``max`` always fails,
+    because ``avg_sentence_length`` passes it for every
+    output: no average can fall below zero. An output with
+    no sentences has an average of 0 for this check, so it
+    passes only when that falls below a positive ``min``,
+    negating ``avg_sentence_length`` there too. The score
+    is all-or-nothing, complementing
+    ``avg_sentence_length``: 1.0 when the average falls
+    outside the band, 0.0 when it falls inside, where
+    ``avg_sentence_length`` gives partial credit on the
+    approach to the band. Case is irrelevant to counting
+    words and sentences, so there is no ``ignore_case``
+    option, like ``avg_sentence_length``. A non-integer or
+    negative bound, ``min`` above ``max``, or neither bound
+    given is a scorer error. The pass verdict negates
+    ``avg_sentence_length`` on the same bounds — that
+    consistency check is pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "not_avg_sentence_length scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "not_avg_sentence_length scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    sentences = _split_sentences(output)
+    total_words = sum(len(sentence.split()) for sentence in sentences)
+    n = len(sentences)
+    avg = total_words / n if n else 0.0
+    detail = (
+        f"average sentence length {avg:.2f} words "
+        f"({total_words} words in {n} sentence(s))"
+    )
+    if minimum is not None and avg < minimum:
+        return True, f"{detail}, below minimum {minimum}", 1.0
+    if maximum is not None and avg > maximum:
+        return True, f"{detail}, above maximum {maximum}", 1.0
+    lo = f"min {minimum}" if minimum is not None else "no minimum"
+    hi = f"max {maximum}" if maximum is not None else "no maximum"
+    return False, f"{detail} within [{lo}, {hi}]", 0.0
+
+
 def score_sentence_length_variance(
     output: str,
     minimum: Optional[float] = None,
@@ -7864,6 +7939,8 @@ SCORER_TYPES = (
      "keyword density falls outside the bounded range"),
     ("avg_sentence_length", {"min": 8, "max": 25},
      "average words per sentence falls in a bounded range"),
+    ("not_avg_sentence_length", {"min": 8, "max": 25},
+     "average words per sentence falls outside the bounded range"),
     ("sentence_length_variance", {"min": 1, "max": 4},
      "sentence-length variance falls in a bounded range"),
     ("avg_word_length", {"min": 4, "max": 8},
@@ -8430,6 +8507,20 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_avg_sentence_length(output, minimum, maximum)
+    if kind == "not_avg_sentence_length":
+        minimum = _as_length_bound(spec, "min", kind)
+        maximum = _as_length_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_avg_sentence_length scorer requires at least one of "
+                "'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_avg_sentence_length scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_avg_sentence_length(output, minimum, maximum)
     if kind == "sentence_length_variance":
         minimum = _as_variance_bound(spec, "min", kind)
         maximum = _as_variance_bound(spec, "max", kind)

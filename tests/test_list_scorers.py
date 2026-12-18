@@ -47,6 +47,7 @@ EXPECTED_TYPES = [
     "keyword_density",
     "not_keyword_density",
     "avg_sentence_length",
+    "not_avg_sentence_length",
     "sentence_length_variance",
     "avg_word_length",
     "word_length_variance",
@@ -183,7 +184,7 @@ class TestListScorersCli(unittest.TestCase):
     def test_lists_scorers_with_no_suite_and_no_agent(self):
         code, out = self._run(["--list-scorers"])
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (110):", out)
+        self.assertIn("Scorers (111):", out)
         for kind in EXPECTED_TYPES:
             self.assertIn(kind, out)
         self.assertIn('"type": "exact"', out)
@@ -263,6 +264,12 @@ class TestListScorersCli(unittest.TestCase):
         self.assertIn('"type": "not_keyword_density"', out)
         self.assertIn(
             "keyword density falls outside the bounded range",
+            out,
+        )
+        self.assertIn('"type": "not_avg_sentence_length"', out)
+        self.assertIn(
+            "average words per sentence falls outside "
+            "the bounded range",
             out,
         )
         self.assertIn('"type": "json_path_exists"', out)
@@ -566,7 +573,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--agent", "does.not.exist:agent"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (110):", out)
+        self.assertIn("Scorers (111):", out)
 
     def test_list_scorers_never_reads_a_suite(self):
         # A nonexistent suite path must not matter either: listing
@@ -575,7 +582,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--suite", "does/not/exist.json"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (110):", out)
+        self.assertIn("Scorers (111):", out)
 
     def test_suite_still_required_without_list_scorers(self):
         with self.assertRaises(SystemExit) as caught:

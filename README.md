@@ -131,6 +131,7 @@ detail; the run continues with the remaining cases.
 | `keyword_density` | `{"keywords": ["step", "verify"], "min": 0.02, "max": 0.10}` | the output's keyword density (keyword occurrences / total words) falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `not_keyword_density` | `{"keywords": ["step", "verify"], "min": 0.02, "max": 0.10}` | the output's keyword density (keyword occurrences / total words) falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; optional `"ignore_case": true`) |
 | `avg_sentence_length` | `{"min": 8, "max": 25}` | the output's average words per sentence falls in a bounded range (at least one of `min`/`max` required) |
+| `not_avg_sentence_length` | `{"min": 8, "max": 25}` | the output's average words per sentence falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing) |
 | `sentence_length_variance` | `{"min": 1, "max": 4}` | the output's sentence-length variance (population variance of words per sentence) falls in a bounded range (at least one of `min`/`max` required) |
 | `avg_word_length` | `{"min": 4, "max": 8}` | the output's average word length in characters falls in a bounded range (at least one of `min`/`max` required) |
 | `word_length_variance` | `{"min": 1, "max": 9}` | the output's word-length variance (population variance of characters per word) falls in a bounded range (at least one of `min`/`max` required) |
@@ -214,12 +215,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and ten with an example spec and a one-line
+prints all one hundred and eleven with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (110):
+# Scorers (111):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -232,6 +233,7 @@ python -m agent_evals.cli --list-scorers
 #   not_unique_words                    {"type": "not_unique_words", "min": 5, "max": 20}  the output has a number of distinct words outside the bounded range
 #   not_sentence_count                  {"type": "not_sentence_count", "min": 2, "max": 5}  the output has a number of sentences outside the bounded range
 #   not_keyword_density                 {"type": "not_keyword_density", "keywords": ["step", "verify"], "min": 0.02, "max": 0.1}  keyword density falls outside the bounded range
+#   not_avg_sentence_length             {"type": "not_avg_sentence_length", "min": 8, "max": 25}  average words per sentence falls outside the bounded range
 #   json_path_length                    {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
 #   json_path_not_length                {"type": "json_path_not_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls outside the bounded range
 #   json_path_exists                    {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
@@ -2822,6 +2824,45 @@ of 0 is in range and it passes. Case is irrelevant to counting
 words and sentences, so there is no `"ignore_case"` option. A
 non-integer or negative bound, `min` above `max`, or neither
 bound given is a scorer error.
+
+The `not_avg_sentence_length` scorer is the outside-the-bounds
+counterpart of `avg_sentence_length`: where that scorer checks
+that the output's average words per sentence falls in a bounded
+range, this one checks that it does not — an answer that must
+read either in short punches or in long flowing sentences
+rather than settle into a middling pace, a summary that must
+fall under or over an average-length band rather than inside
+it. The average is measured the same way `avg_sentence_length`
+measures it: sentences are split exactly like `sentence_count`
+(non-empty segments split on runs of terminal punctuation, so
+an unterminated trailing sentence still counts and repeated
+punctuation is one terminator), and words are the
+whitespace-separated tokens of each sentence, counted the same
+way `word_count` counts words — so a token glued to its
+neighbour by punctuation with no space between them still
+counts inside its own sentence (`"one...two"` is two one-word
+sentences, not one word in two sentences). The split is
+deliberately naive about abbreviations, so `"Mr. Smith went
+home."` counts as two sentences — the same limit
+`sentence_count` has, inherited unchanged. It passes when the
+average falls below `min` or above `max`; at least one bound
+is required, and a missing bound is unbounded on that side, so
+`{"min": 8}` passes only below that average and `{"max": 25}`
+passes only above it. A `min` of 0 with no `max` always fails,
+because `avg_sentence_length` passes it for every output: no
+average can fall below zero. An output with no sentences has
+an average of 0 for this check, so it passes only when that
+falls below a positive `min`, negating `avg_sentence_length`
+there too. The score is all-or-nothing, complementing
+`avg_sentence_length`: 1.0 when the average falls outside the
+band, 0.0 when it falls inside, where `avg_sentence_length`
+gives partial credit on the approach to the band. Case is
+irrelevant to counting words and sentences, so there is no
+`"ignore_case"` option, like `avg_sentence_length`. A
+non-integer or negative bound, `min` above `max`, or neither
+bound given is a scorer error. The pass verdict negates
+`avg_sentence_length` on the same bounds — that consistency
+check is pinned in the tests.
 
 The `sentence_length_variance` scorer is the variance counterpart
 of `avg_sentence_length`: where the average says how long the
@@ -5874,7 +5915,7 @@ make demo    # run both example suites through the CLI
   consistency checks against `keyword_density` pinned in
   tests.~~
   (done in v1.44.0)
-- `not_avg_sentence_length` scorer: the outside-the-bounds
+- ~~`not_avg_sentence_length` scorer: the outside-the-bounds
   counterpart of `avg_sentence_length` on the bare output —
   it checks that the output's average words per sentence
   falls outside the bounded range (below `min` or above
@@ -5883,4 +5924,17 @@ make demo    # run both example suites through the CLI
   credit inside the approach to the band), a non-integer or
   negative bound, `min` above `max`, or neither bound given
   rejected as a scorer error, and negation consistency
-  checks against `avg_sentence_length` pinned in tests.
+  checks against `avg_sentence_length` pinned in tests.~~
+  (done in v1.45.0)
+- `not_sentence_length_variance` scorer: the
+  outside-the-bounds counterpart of
+  `sentence_length_variance` on the bare output — it checks
+  that the output's sentence-length variance falls outside
+  the bounded range (below `min` or above `max`),
+  all-or-nothing scoring complementing
+  `sentence_length_variance` (where that scorer gives
+  partial credit inside the approach to the band), a
+  non-numeric, non-finite, boolean, or negative bound,
+  `min` above `max`, or neither bound given rejected as a
+  scorer error, and negation consistency checks against
+  `sentence_length_variance` pinned in tests.
