@@ -7898,6 +7898,235 @@ class TestSyllableCountScorer(unittest.TestCase):
             )
 
 
+class TestNotSyllableCountScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # "hello world" is 3 syllables, below the 5 minimum
+        # of the band.
+        ok, detail, score = score_case(
+            _case({"type": "not_syllable_count", "min": 5, "max": 20}),
+            "hello world",
+        )
+        self.assertTrue(ok)
+        self.assertIn("syllable count 3 below minimum 5", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # "Reading is beautiful and easy." is 9 syllables,
+        # above the 6 maximum of the band.
+        ok, detail, score = score_case(
+            _case({"type": "not_syllable_count", "min": 5, "max": 6}),
+            "Reading is beautiful and easy.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("syllable count 9 above maximum 6", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails(self):
+        # 6 syllables is inside [5, 20] — the band
+        # syllable_count passes.
+        ok, detail, score = score_case(
+            _case({"type": "not_syllable_count", "min": 5, "max": 20}),
+            "The cat sat. The dog ran.",
+        )
+        self.assertFalse(ok)
+        self.assertIn(
+            "syllable count 6 within [min 5, max 20]", detail
+        )
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # The band is inclusive: 6 syllables is exactly on
+        # both bounds of [6, 6], so it is inside.
+        ok, _, score = score_case(
+            _case({"type": "not_syllable_count", "min": 6, "max": 6}),
+            "The table is stable.",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_only(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_syllable_count", "min": 10}),
+            "hello world",
+        )
+        self.assertTrue(ok)
+        self.assertIn("below minimum 10", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_syllable_count", "min": 3}),
+            "hello world",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [min 3, no maximum]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_syllable_count", "max": 2}),
+            "hello world",
+        )
+        self.assertTrue(ok)
+        self.assertIn("above maximum 2", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "not_syllable_count", "max": 3}),
+            "hello world",
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [no minimum, max 3]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_always_fails(self):
+        # No syllable count can fall below zero, so a min
+        # of 0 fails even for empty output.
+        for output in ("hello world", "   "):
+            ok, _, score = score_case(
+                _case({"type": "not_syllable_count", "min": 0}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_empty_output(self):
+        # No syllables: a count of 0, so it passes only
+        # when 0 falls outside the band, negating
+        # syllable_count there too.
+        ok, detail, score = score_case(
+            _case({"type": "not_syllable_count", "min": 5}),
+            "   ",
+        )
+        self.assertTrue(ok)
+        self.assertIn("syllable count 0 below minimum 5", detail)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_syllable_count", "max": 5}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_syllable_count", "min": 0, "max": 0}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_number_tokens_have_no_syllables(self):
+        # "answer 42" is 2 syllables: "answer" is 2, "42"
+        # has no letters and none, so it is below a 3
+        # minimum.
+        ok, detail, score = score_case(
+            _case({"type": "not_syllable_count", "min": 3}),
+            "answer 42",
+        )
+        self.assertTrue(ok)
+        self.assertIn("syllable count 2", detail)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_syllable_count", "max": 0}),
+            "42",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_silent_e_and_le(self):
+        # "The table is stable." is 6 syllables, like
+        # syllable_count, above a 5 maximum.
+        ok, detail, score = score_case(
+            _case({"type": "not_syllable_count", "max": 5}),
+            "The table is stable.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("syllable count 6", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_syllable_count"}), "One two."
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_syllable_count", "min": 10, "max": 5}
+                ),
+                "One two.",
+            )
+
+    def test_non_integer_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_syllable_count", "min": 2.5}),
+                "One two.",
+            )
+
+    def test_bool_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_syllable_count", "min": True}),
+                "One.",
+            )
+
+    def test_negative_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_syllable_count", "min": -1}),
+                "One.",
+            )
+
+    def test_negates_syllable_count(self):
+        # The pass verdict negates syllable_count on the
+        # same bounds, for empty and non-empty outputs
+        # alike; the score is all-or-nothing where
+        # syllable_count gives partial credit outside the
+        # band.
+        outputs = [
+            "The cat sat. The dog ran.",
+            "Reading is beautiful and easy.",
+            "hello world",
+            "   ",
+            "answer 42",
+        ]
+        bound_sets = [
+            {"min": 5, "max": 20},
+            {"min": 5, "max": 6},
+            {"min": 10},
+            {"max": 2},
+            {"min": 0},
+            {"max": 0},
+            {"min": 0, "max": 0},
+        ]
+        for output in outputs:
+            for bounds in bound_sets:
+                ok, _, _ = score_case(
+                    _case({"type": "syllable_count", **bounds}), output
+                )
+                not_ok, _, not_score = score_case(
+                    _case({"type": "not_syllable_count", **bounds}),
+                    output,
+                )
+                self.assertEqual(not_ok, not ok, (output, bounds))
+                self.assertEqual(
+                    not_score, 1.0 if not_ok else 0.0, (output, bounds)
+                )
+        # Outside the band syllable_count still earns
+        # partial credit (3 of a 6 minimum), while this
+        # scorer is all-or-nothing.
+        _, _, score = score_case(
+            _case({"type": "syllable_count", "min": 6}),
+            "hello world",
+        )
+        self.assertAlmostEqual(score, 0.5)
+        ok, _, score = score_case(
+            _case({"type": "not_syllable_count", "min": 6}),
+            "hello world",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+
 class TestTypeTokenRatioScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # "one two three one" — 3 distinct of 4 words: 0.75.

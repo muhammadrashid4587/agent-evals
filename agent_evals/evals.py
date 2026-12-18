@@ -3190,6 +3190,73 @@ def score_syllable_count(
     return True, f"syllable count {n}", 1.0
 
 
+def score_not_syllable_count(
+    output: str,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+) -> tuple:
+    """Pass when the output's syllable count falls outside
+    ``[min, max]``.
+
+    The outside-the-bounds counterpart of
+    ``score_syllable_count``: where that scorer checks that
+    the output has a bounded number of syllables, this one
+    checks that it does not — an answer that must come in
+    either terse or thorough in spoken length rather than
+    mid-length, a summary that must not settle into a set
+    syllable-count band, a reply that must fall under or
+    over a syllable range rather than inside it. Syllables
+    are counted the same way ``syllable_count`` counts them,
+    with the same naive heuristic ``readability`` uses
+    (:func:`_count_syllables`): a syllable is a run of vowel
+    letters, a silent trailing ``e`` does not count unless
+    it is the word's only vowel, and a trailing ``le`` after
+    a consonant is its own syllable — so ``"cake"`` is one
+    syllable, ``"table"`` is two, and ``"beautiful"`` is
+    three. Words are the whitespace-separated tokens of the
+    stripped output, counted the same way ``word_count``
+    counts words, and a token with no letters at all
+    (``"42"``) has no syllables, so a number-heavy output
+    can have fewer syllables than words. At least one bound
+    is required, and a missing bound is unbounded on that
+    side, so ``{"min": 5}`` passes only below five syllables
+    and ``{"max": 20}`` passes only above twenty. A ``min``
+    of 0 always fails, because ``syllable_count`` passes it
+    for every output: no syllable count can fall below
+    zero. An output with no words has no syllables, so it
+    passes exactly when 0 falls outside the band, negating
+    ``syllable_count`` there too. The score is
+    all-or-nothing, complementing ``syllable_count``: 1.0
+    when the count falls outside the band, 0.0 when it
+    falls inside, where ``syllable_count`` gives partial
+    credit on the approach to the band. Case is irrelevant
+    to counting syllables, so there is no ``ignore_case``
+    option, like ``syllable_count``. A non-integer,
+    negative, or boolean bound, ``min`` above ``max``, or
+    neither bound given is a scorer error. The pass verdict
+    negates ``syllable_count`` on the same bounds — that
+    consistency check is pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "not_syllable_count scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "not_syllable_count scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    n = sum(_count_syllables(word) for word in output.strip().split())
+    if minimum is not None and n < minimum:
+        return True, f"syllable count {n} below minimum {minimum}", 1.0
+    if maximum is not None and n > maximum:
+        return True, f"syllable count {n} above maximum {maximum}", 1.0
+    lo = f"min {minimum}" if minimum is not None else "no minimum"
+    hi = f"max {maximum}" if maximum is not None else "no maximum"
+    return False, f"syllable count {n} within [{lo}, {hi}]", 0.0
+
+
 def score_type_token_ratio(
     output: str,
     minimum: Optional[float] = None,
@@ -8290,6 +8357,8 @@ SCORER_TYPES = (
      "Flesch reading ease falls outside the bounded range"),
     ("syllable_count", {"min": 5, "max": 20},
      "the output has a bounded number of syllables"),
+    ("not_syllable_count", {"min": 5, "max": 20},
+     "the output has a number of syllables outside the bounded range"),
     ("type_token_ratio", {"min": 0.5, "max": 0.9},
      "type-token ratio falls in a bounded range"),
     ("hapax_ratio", {"min": 0.5, "max": 0.9},
@@ -8992,6 +9061,20 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_syllable_count(output, minimum, maximum)
+    if kind == "not_syllable_count":
+        minimum = _as_length_bound(spec, "min", kind)
+        maximum = _as_length_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_syllable_count scorer requires at least one "
+                "of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_syllable_count scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_syllable_count(output, minimum, maximum)
     if kind == "keyword_density":
         keywords = _as_keyword_list(spec, kind)
         minimum = _as_density_bound(spec, "min", kind)

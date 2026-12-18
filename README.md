@@ -15,8 +15,8 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and fifteen scorers: exact match, not-exact match, substring, contains-all,
-  contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, not-unique-words, sentence count, not-sentence-count, keyword density, not-keyword-density, average sentence length, not-average sentence length, sentence length variance, not-sentence-length variance, average word length, not-average word length, word length variance, not-word-length variance, readability, not-readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
+- One hundred and sixteen scorers: exact match, not-exact match, substring, contains-all,
+  contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, not-unique-words, sentence count, not-sentence-count, keyword density, not-keyword-density, average sentence length, not-average sentence length, sentence length variance, not-sentence-length variance, average word length, not-average word length, word length variance, not-word-length variance, readability, not-readability, syllable count, not-syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path not-numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
@@ -141,6 +141,7 @@ detail; the run continues with the remaining cases.
 | `readability` | `{"min": 60, "max": 90}` | the output's Flesch reading ease falls in a bounded range (at least one of `min`/`max` required) |
 | `not_readability` | `{"min": 60, "max": 90}` | the output's Flesch reading ease falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing) |
 | `syllable_count` | `{"min": 5, "max": 20}` | the output has a bounded number of syllables (at least one of `min`/`max` required) |
+| `not_syllable_count` | `{"min": 5, "max": 20}` | the output has a number of syllables outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing) |
 | `type_token_ratio` | `{"min": 0.5, "max": 0.9}` | the output's type-token ratio (distinct words / total words) falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `hapax_ratio` | `{"min": 0.5, "max": 0.9}` | the output's hapax ratio (words used exactly once / total words) falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `stopword_ratio` | `{"min": 0.1, "max": 0.4}` | the output's stopword ratio (words in the built-in English stopword list / total words) falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
@@ -219,12 +220,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and fifteen with an example spec and a one-line
+prints all one hundred and sixteen with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (115):
+# Scorers (116):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -242,6 +243,7 @@ python -m agent_evals.cli --list-scorers
 #   not_avg_word_length                 {"type": "not_avg_word_length", "min": 4, "max": 8}  average word length in characters falls outside the bounded range
 #   not_word_length_variance            {"type": "not_word_length_variance", "min": 1, "max": 9}  word-length variance falls outside the bounded range
 #   not_readability                     {"type": "not_readability", "min": 60, "max": 90}  Flesch reading ease falls outside the bounded range
+#   not_syllable_count                  {"type": "not_syllable_count", "min": 5, "max": 20}  the output has a number of syllables outside the bounded range
 #   json_path_length                    {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
 #   json_path_not_length                {"type": "json_path_not_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls outside the bounded range
 #   json_path_exists                    {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
@@ -3217,6 +3219,47 @@ share the heuristic — and it can disagree with `word_count`:
 the syllable count catches long words where a word-count case
 would pass it — both consistency checks are pinned in the tests.
 
+The `not_syllable_count` scorer is the
+outside-the-bounds counterpart of `syllable_count`:
+where that scorer checks that the output has a bounded
+number of syllables, this one checks that it does not
+— an answer that must come in either terse or thorough
+in spoken length rather than mid-length, a summary
+that must not settle into a set syllable-count band, a
+reply that must fall under or over a syllable range
+rather than inside it. Syllables are counted the same
+way `syllable_count` counts them, with the same naive
+heuristic `readability` uses: a syllable is a run of
+vowel letters (`a`, `e`, `i`, `o`, `u`, `y`), a silent
+trailing `e` does not count unless it is the word's
+only vowel, and a trailing `le` after a consonant is
+its own syllable — so `"cake"` is one syllable,
+`"table"` is two, and `"beautiful"` is three. Words
+are the whitespace-separated tokens of the stripped
+output, counted the same way `word_count` counts
+words, and a token with no letters at all (`"42"`) has
+no syllables, so a number-heavy output can have fewer
+syllables than words. It passes when the count falls
+below `min` or above `max`; at least one bound is
+required, and a missing bound is unbounded on that
+side, so `{"min": 5}` passes only below five syllables
+and `{"max": 20}` passes only above twenty. A `min`
+of 0 always fails, because `syllable_count` passes it
+for every output: no syllable count can fall below
+zero. An output with no words has no syllables, so it
+passes exactly when 0 falls outside the band,
+negating `syllable_count` there too. The score is
+all-or-nothing, complementing `syllable_count`: 1.0
+when the count falls outside the band, 0.0 when it
+falls inside, where `syllable_count` gives partial
+credit on the approach to the band. Case is irrelevant
+to counting syllables, so there is no `"ignore_case"`
+option, like `syllable_count`. A non-integer,
+negative, or boolean bound, `min` above `max`, or
+neither bound given is a scorer error. The pass
+verdict negates `syllable_count` on the same bounds
+— that consistency check is pinned in the tests.
+
 The `type_token_ratio` scorer is the lexical-diversity counterpart
 of `unique_words`: it passes when the output's type-token ratio
 falls in `[min, max]` — an answer that has to stay varied instead
@@ -6148,7 +6191,7 @@ make demo    # run both example suites through the CLI
   negation consistency checks against `readability`
   pinned in tests.~~
   (done in v1.49.0)
-- `not_syllable_count` scorer: the outside-the-bounds
+- ~~`not_syllable_count` scorer: the outside-the-bounds
   counterpart of `syllable_count` on the bare output —
   it checks that the output's syllable count falls
   outside the bounded range (below `min` or above
@@ -6158,4 +6201,19 @@ make demo    # run both example suites through the CLI
   non-integer, negative, or boolean bound, `min` above
   `max`, or neither bound given rejected as a scorer
   error, and negation consistency checks against
-  `syllable_count` pinned in tests.
+  `syllable_count` pinned in tests.~~
+  (done in v1.50.0)
+- `not_type_token_ratio` scorer: the outside-the-bounds
+  counterpart of `type_token_ratio` on the bare output —
+  it checks that the output's type-token ratio falls
+  outside the bounded range (below `min` or above
+  `max`), all-or-nothing scoring complementing
+  `type_token_ratio` (where that scorer gives partial
+  credit inside the approach to the band), an optional
+  `"ignore_case": true` case-folding words before
+  deduping like `type_token_ratio`, a non-numeric,
+  non-finite, or boolean bound, a bound outside [0, 1],
+  `min` above `max`, neither bound given, or a
+  non-boolean `ignore_case` rejected as a scorer error,
+  and negation consistency checks against
+  `type_token_ratio` pinned in tests.
