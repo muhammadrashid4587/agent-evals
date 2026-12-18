@@ -3755,6 +3755,88 @@ def score_stopword_ratio(
     )
 
 
+def score_not_stopword_ratio(
+    output: str,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the output's stopword ratio falls outside
+    ``[min, max]``.
+
+    The outside-the-bounds counterpart of
+    ``score_stopword_ratio``: where that scorer checks that
+    the share of words in the built-in English stopword
+    list (``STOPWORDS``) falls in a bounded range, this
+    one checks that it does not — an answer that must
+    either stay information-dense with almost no filler
+    or read naturally with plenty of function words
+    rather than settle into a middling stopword share, a
+    summary that must fall under or over a stopword-ratio
+    band rather than inside it. The ratio is measured the
+    same way ``stopword_ratio`` measures it: the count of
+    words in ``STOPWORDS`` divided by the total word
+    count, where words are the whitespace-separated
+    tokens of the stripped output and a word is a
+    stopword by exact token like ``unique_words``, so
+    ``"the,"`` and ``"the"`` are different words and only
+    the second is a stopword — the tokenization is
+    deliberately naive, it knows nothing about
+    punctuation. The list itself is lowercase, so without
+    ``ignore_case`` a capitalised ``"The"`` is not a
+    stopword; with ``ignore_case`` words are case-folded
+    before comparing, so it is, like ``stopword_ratio``.
+    At least one bound is required, and a missing bound
+    is unbounded on that side, so ``{"min": 0.1}`` passes
+    only below that ratio and ``{"max": 0.4}`` passes
+    only above it; bounds must lie in [0, 1] because a
+    ratio is a fraction of the output's words. A ``min``
+    of 0 with no ``max``, or a ``max`` of 1 with no
+    ``min``, always fails, because ``stopword_ratio``
+    passes it for every output: no ratio can fall below
+    zero or above one. An output with no words has a
+    ratio of 0 for this check, so it passes only when
+    that falls below a positive ``min``, negating
+    ``stopword_ratio`` there too. The score is
+    all-or-nothing, complementing ``stopword_ratio``:
+    1.0 when the ratio falls outside the band, 0.0 when
+    it falls inside, where ``stopword_ratio`` gives
+    partial credit on the approach to the band. A
+    non-numeric, non-finite, or boolean bound, a bound
+    outside [0, 1], ``min`` above ``max``, neither bound
+    given, or a non-boolean ``ignore_case`` is a scorer
+    error. The pass verdict negates ``stopword_ratio``
+    on the same bounds — that consistency check is
+    pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "not_stopword_ratio scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "not_stopword_ratio scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    words = output.strip().split()
+    total = len(words)
+    folded = [_fold(word, ignore_case) for word in words]
+    stopwords = sum(1 for word in folded if word in STOPWORDS)
+    ratio = stopwords / total if total else 0.0
+    detail = (
+        f"stopword ratio {ratio:.3f} ({stopwords} of {total} words "
+        f"are stopwords)"
+    )
+    if minimum is not None and ratio < minimum:
+        return True, f"{detail}, below minimum {minimum}", 1.0
+    if maximum is not None and ratio > maximum:
+        return True, f"{detail}, above maximum {maximum}", 1.0
+    lo = f"min {minimum}" if minimum is not None else "no minimum"
+    hi = f"max {maximum}" if maximum is not None else "no maximum"
+    return False, f"{detail} within [{lo}, {hi}]", 0.0
+
+
 def score_content_word_ratio(
     output: str,
     minimum: Optional[float] = None,
@@ -8518,6 +8600,8 @@ SCORER_TYPES = (
      "hapax ratio falls outside the bounded range"),
     ("stopword_ratio", {"min": 0.1, "max": 0.4},
      "stopword ratio falls in a bounded range"),
+    ("not_stopword_ratio", {"min": 0.1, "max": 0.4},
+     "stopword ratio falls outside the bounded range"),
     ("content_word_ratio", {"min": 0.6, "max": 0.9},
      "content word ratio falls in a bounded range"),
     ("contains_regex", {"pattern": r"^\d+$"},
@@ -8705,7 +8789,7 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``contains_regex``, ``regex_count``, ``not_regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_not_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, ``not_unique_words``, and
     ``keyword_density``, ``not_keyword_density``, ``type_token_ratio``,
     ``not_type_token_ratio``, ``hapax_ratio``, ``not_hapax_ratio``, and
-    ``stopword_ratio``, and ``content_word_ratio``
+    ``stopword_ratio``, ``not_stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
     ``"ignore_case": true`` in the spec:
     both the expected strings and the output are case-folded before
@@ -9354,6 +9438,24 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_stopword_ratio(
+            output,
+            minimum,
+            maximum,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_stopword_ratio":
+        minimum = _as_density_bound(spec, "min", kind)
+        maximum = _as_density_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_stopword_ratio scorer requires at least one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_stopword_ratio scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_stopword_ratio(
             output,
             minimum,
             maximum,
