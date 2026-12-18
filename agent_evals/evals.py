@@ -32,6 +32,7 @@ Design
       {"type": "not_regex_any", "patterns": ["^\\d+$", "yes|no"]}
       {"type": "length", "min_length": 10, "max_length": 100}
       {"type": "not_length", "min_length": 10, "max_length": 100}
+      {"type": "not_range", "min": 0, "max": 100}
 
 * The ``exact`` and ``not_exact`` scorers and the string
   scorers (``contains``,
@@ -1499,6 +1500,70 @@ def score_range(
         f"value {got} {side} {bound} (score {score:.2f})",
         score,
     )
+
+
+def score_not_range(
+    output: str,
+    min_value: Optional[float] = None,
+    max_value: Optional[float] = None,
+    tolerance: float = 0.0,
+) -> tuple:
+    """Pass when the first number in the output falls outside
+    ``[min, max]``.
+
+    The outside-the-bounds counterpart of ``score_range``: where
+    that scorer checks that a value lands in a band, this one
+    checks that it does not — a score that must not settle in
+    the mid-range, a temperature that must fall under or over a
+    safe band rather than inside it, a probability that must
+    escape [0, 1] to flag a broken answer. The number is parsed
+    the same way ``range`` parses it (the first number in the
+    output, which may be embedded in surrounding text), and an
+    output with no number fails with 0.0 rather than passing:
+    there is no value to place outside the band. At least one
+    bound is required, and a missing bound is unbounded on that
+    side, so ``{"min": 0}`` passes only below zero and
+    ``{"max": 100}`` passes only above a hundred; bounds may be
+    negative, and may be integers or floats. An optional
+    ``tolerance`` widens the band the same way it does for
+    ``range`` — the value must fall outside
+    ``[min - tolerance, max + tolerance]`` — so a float answer
+    close to the range still fails here, exactly where
+    ``range`` passes it. The score is all-or-nothing,
+    complementing ``range``: 1.0 when the value falls outside
+    the widened band, 0.0 when it falls inside, where ``range``
+    gives partial credit on the approach to the band. A
+    non-numeric bound, ``min`` above ``max``, neither bound
+    given, or a non-numeric, negative, NaN, or infinite
+    ``tolerance`` is a scorer error. The pass verdict negates
+    ``range`` on the same bounds and tolerance whenever the
+    output carries a number — that consistency check is pinned
+    in the tests.
+    """
+    tolerance = _validate_tolerance(tolerance, "not_range")
+    if min_value is None and max_value is None:
+        raise ValueError(
+            "not_range scorer requires at least one of 'min' or 'max'"
+        )
+    if (
+        min_value is not None
+        and max_value is not None
+        and min_value > max_value
+    ):
+        raise ValueError("not_range scorer requires 'min' <= 'max'")
+    match = _NUMBER_RE.search(output)
+    if match is None:
+        return False, "no number in output", 0.0
+    got = float(match.group(0))
+    eff_min = None if min_value is None else min_value - tolerance
+    eff_max = None if max_value is None else max_value + tolerance
+    if eff_min is not None and got < eff_min:
+        return True, f"value {got} below minimum {eff_min}", 1.0
+    if eff_max is not None and got > eff_max:
+        return True, f"value {got} above maximum {eff_max}", 1.0
+    lo = f"min {eff_min}" if eff_min is not None else "no minimum"
+    hi = f"max {eff_max}" if eff_max is not None else "no maximum"
+    return False, f"value {got} within [{lo}, {hi}]", 0.0
 
 
 def score_regex(output: str, pattern: str, ignore_case: bool = False) -> tuple:
@@ -7535,6 +7600,8 @@ SCORER_TYPES = (
      "the output's length falls outside the range"),
     ("range", {"min": 0, "max": 100},
      "the first number in the output falls in the range"),
+    ("not_range", {"min": 0, "max": 100},
+     "the first number in the output falls outside the range"),
     ("numeric", {"expected": 3.333, "tolerance": 0.001},
      "the first number in the output is within tolerance of expected"),
     ("judge", {"judge": "stub", "rubric": {"criteria": [
@@ -8986,6 +9053,13 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
         )
     if kind == "range":
         return score_range(
+            output,
+            _as_range_bound(spec, "min", kind),
+            _as_range_bound(spec, "max", kind),
+            spec.get("tolerance", 0.0),
+        )
+    if kind == "not_range":
+        return score_not_range(
             output,
             _as_range_bound(spec, "min", kind),
             _as_range_bound(spec, "max", kind),

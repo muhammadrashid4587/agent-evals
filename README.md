@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and three scorers: exact match, not-exact match, substring, contains-all,
+- One hundred and four scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
@@ -27,7 +27,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   word length, JSON-path word length variance, JSON-path readability, JSON-path syllable count, JSON-path type-token ratio, JSON-path hapax ratio, JSON-path stopword ratio, JSON-path
   content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path not-keyword-order, JSON-path contains-all, JSON-path not-contains-all, JSON-path contains-any, JSON-path not-contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON not-subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
   length range, not-length range,
-  numeric range, numeric tolerance, and a judge scorer that scores
+  numeric range, not-numeric range, numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
   deterministic built-in stub judge by default; bring your own LLM
   judge as a callable or an HTTP endpoint).
@@ -203,16 +203,17 @@ detail; the run continues with the remaining cases.
 | `length` | `{"min_length": 10, "max_length": 100}` | the output's length falls in the range (at least one bound required; optional `"unit": "words"` for word count instead of characters) |
 | `not_length` | `{"min_length": 10, "max_length": 100}` | the output's length falls outside the range (below `min_length` or above `max_length`; at least one bound required; all-or-nothing; optional `"unit": "words"` for word count instead of characters) |
 | `range` | `{"min": 0, "max": 100}` | the first number in the output falls in the range (at least one bound required; optional `"tolerance"` widens the accepted band) |
+| `not_range` | `{"min": 0, "max": 100}` | the first number in the output falls outside the range (below `min` or above `max`; at least one bound required; all-or-nothing; no number in the output fails; optional `"tolerance"` widens the band it must fall outside) |
 | `numeric` | `{"expected": 3.333, "tolerance": 0.001}` | the first number in the output is within tolerance of expected |
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and three with an example spec and a one-line
+prints all one hundred and four with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (103):
+# Scorers (104):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -278,6 +279,7 @@ python -m agent_evals.cli --list-scorers
 #   not_keyword_order                   {"type": "not_keyword_order", "keywords": ["step", "verify", "done"]}  the output does not contain the keywords in the given order
 #   not_count                           {"type": "not_count", "substring": "step", "min": 2, "max": 3}  output contains the substring a number of times outside the bounded range
 #   not_length                          {"type": "not_length", "min_length": 10, "max_length": 100}  the output's length falls outside the range
+#   not_range                           {"type": "not_range", "min": 0, "max": 100}  the first number in the output falls outside the range
 #   not_regex_count                     {"type": "not_regex_count", "pattern": "\\d+", "min": 2, "max": 3}  the regex matches a number of times outside the bounded range
 #   judge                               {"type": "judge", "judge": "stub", "rubric": {"criteria": [{"name": "mentions hello", "must_mention": ["hello"]}]}}  a judge scores the output against a rubric
 ```
@@ -3034,6 +3036,34 @@ outside the range scores 0.0. A non-numeric bound, `min` above
 is a scorer error, and a tolerance of 0 keeps the old behaviour
 exactly.
 
+The `not_range` scorer is the outside-the-bounds counterpart of
+`range`: where that scorer checks that a value lands in a band,
+this one checks that it does not — a score that must not settle
+in the mid-range, a temperature that must fall under or over a
+safe band rather than inside it, a probability that must escape
+[0, 1] to flag a broken answer. It passes when the first number
+in the output falls below `min` or above `max`; at least one
+bound is required, and a missing bound is unbounded on that
+side, so `{"min": 0}` passes only below zero and
+`{"max": 100}` passes only above a hundred; bounds may be
+negative, and may be integers or floats. The number is parsed
+the same way `range` parses it (the first number in the output,
+which may be embedded in surrounding text), and an output with
+no number fails with 0.0 rather than passing: there is no value
+to place outside the band. An optional `tolerance` widens the
+band the same way it does for `range`, so `{"min": 0, "max":
+100, "tolerance": 10}` passes only outside [-10, 110] — a float
+answer close to the range still fails here, exactly where
+`range` passes it. The score is all-or-nothing, complementing
+`range`: 1.0 when the value falls outside the widened band, 0.0
+when it falls inside, where `range` gives partial credit on the
+approach to the band. A non-numeric bound, `min` above `max`,
+neither bound given, or a non-numeric, negative, NaN, or
+infinite `tolerance` is a scorer error. The pass verdict
+negates `range` on the same bounds and tolerance whenever the
+output carries a number — that consistency check is pinned in
+the tests.
+
 The `contains_regex` scorer is the strict counterpart of
 `regex`: it passes when the regex matches anywhere in the output,
 like `regex`, but the `pattern` must be a string — a non-string
@@ -5558,7 +5588,7 @@ make demo    # run both example suites through the CLI
   error, and negation consistency checks against `length`
   pinned in tests.~~
   (done in v1.37.0)
-- `not_range` scorer: the outside-the-bounds counterpart of
+- ~~`not_range` scorer: the outside-the-bounds counterpart of
   `range` on the bare output — it checks that the first number
   in the output falls outside the bounded range (below `min`
   or above `max`, with the same optional `tolerance` widening
@@ -5569,4 +5599,15 @@ make demo    # run both example suites through the CLI
   `max`, neither bound given, or a non-numeric, negative,
   NaN, or infinite `tolerance` rejected as a scorer error,
   and negation consistency checks against `range` pinned in
-  tests.
+  tests.~~
+  (done in v1.38.0)
+- `not_numeric` scorer: the outside-the-tolerance counterpart
+  of `numeric` on the bare output — it checks that the first
+  number in the output falls outside `tolerance` of
+  `expected`, all-or-nothing scoring complementing `numeric`
+  (itself all-or-nothing, so the score complements it), an
+  output with no number failing with 0.0 rather than passing,
+  a missing or non-numeric
+  `expected`, or a non-numeric, negative, NaN, or infinite
+  `tolerance` rejected as a scorer error, and negation
+  consistency checks against `numeric` pinned in tests.

@@ -24598,6 +24598,353 @@ class TestRangeScorer(unittest.TestCase):
         self.assertEqual(report.results[0].score, 1.0)
 
 
+class TestNotRangeScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_range", "min": 0, "max": 100}),
+            "The answer is -5.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("value -5.0 below minimum 0.0", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_range", "min": 0, "max": 100}),
+            "150",
+        )
+        self.assertTrue(ok)
+        self.assertIn("value 150.0 above maximum 100.0", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails_with_zero(self):
+        # All-or-nothing: inside the band scores 0.0 however
+        # close to an edge the value sits.
+        ok, detail, score = score_case(
+            _case({"type": "not_range", "min": 0, "max": 100}),
+            "99",
+        )
+        self.assertFalse(ok)
+        self.assertIn("value 99.0 within [min 0.0, max 100.0]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        for output in ("0", "100"):
+            ok, _, score = score_case(
+                _case({"type": "not_range", "min": 0, "max": 100}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_min_only_passes_only_below(self):
+        ok, _, score = score_case(
+            _case({"type": "not_range", "min": 0}), "-1"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_range", "min": 0}), "1000000"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only_passes_only_above(self):
+        ok, _, score = score_case(
+            _case({"type": "not_range", "max": 100}), "101"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_range", "max": 100}), "-1000000"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_negative_range(self):
+        ok, _, score = score_case(
+            _case({"type": "not_range", "min": -10, "max": -1}), "0"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_range", "min": -10, "max": -1}), "-5"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_zero_width_range(self):
+        ok, _, score = score_case(
+            _case({"type": "not_range", "min": 42, "max": 42}), "43"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case({"type": "not_range", "min": 42, "max": 42}), "42"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_all_or_nothing_unlike_range_partial_credit(self):
+        # Just below the band scores 1.0 here where range gives
+        # partial credit for the approach (5 against a 10 minimum).
+        ok, _, score = score_case(
+            _case({"type": "not_range", "min": 10}), "5"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        partial_ok, _, partial_score = score_case(
+            _case({"type": "range", "min": 10}), "5"
+        )
+        self.assertFalse(partial_ok)
+        self.assertAlmostEqual(partial_score, 0.5)
+
+    def test_number_embedded_in_text(self):
+        ok, _, _ = score_case(
+            _case({"type": "not_range", "min": 0, "max": 100}),
+            "Score: 150 out of 100",
+        )
+        self.assertTrue(ok)
+        # Only the first number counts, like range.
+        ok, _, _ = score_case(
+            _case({"type": "not_range", "min": 0, "max": 100}),
+            "Score: 87 out of 100",
+        )
+        self.assertFalse(ok)
+
+    def test_float_and_scientific_notation(self):
+        ok, _, _ = score_case(
+            _case({"type": "not_range", "min": 0, "max": 1}), "1.5"
+        )
+        self.assertTrue(ok)
+        ok, _, _ = score_case(
+            _case({"type": "not_range", "min": 0, "max": 1}), "5e-1"
+        )
+        self.assertFalse(ok)
+
+    def test_no_number_fails_with_zero(self):
+        # No value to place outside the band: fails rather than
+        # passing, exactly like range.
+        ok, detail, score = score_case(
+            _case({"type": "not_range", "min": 0, "max": 100}),
+            "no digits here",
+        )
+        self.assertFalse(ok)
+        self.assertIn("no number in output", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_tolerance_widens_band(self):
+        # The band [0, 100] with tolerance 10 widens to
+        # [-10, 110]: values inside the widened band fail here,
+        # exactly where range passes them.
+        for output in ("-5", "105", "-10", "110"):
+            ok, _, score = score_case(
+                _case(
+                    {"type": "not_range", "min": 0, "max": 100,
+                     "tolerance": 10}
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_range", "min": 0, "max": 100,
+                 "tolerance": 10}
+            ),
+            "111",
+        )
+        self.assertTrue(ok)
+        self.assertIn("above maximum 110.0", detail)
+        self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_range", "min": 0, "max": 100,
+                 "tolerance": 10}
+            ),
+            "-11",
+        )
+        self.assertTrue(ok)
+        self.assertIn("below minimum -10.0", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_tolerance_with_single_bound(self):
+        # A lone minimum of 10 with tolerance 5 widens to 5:
+        # only below 5 passes.
+        ok, _, score = score_case(
+            _case({"type": "not_range", "min": 10, "tolerance": 5}),
+            "5",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_range", "min": 10, "tolerance": 5}),
+            "4",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        # A lone maximum of 10 with tolerance 5 widens to 15:
+        # only above 15 passes.
+        ok, _, score = score_case(
+            _case({"type": "not_range", "max": 10, "tolerance": 5}),
+            "15",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_range", "max": 10, "tolerance": 5}),
+            "16",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_tolerance_zero_keeps_old_path(self):
+        ok, detail, score = score_case(
+            _case(
+                {"type": "not_range", "min": 0, "max": 100,
+                 "tolerance": 0}
+            ),
+            "105",
+        )
+        self.assertTrue(ok)
+        self.assertIn("above maximum 100.0", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_range"}), "42")
+
+    def test_minimum_above_maximum_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_range", "min": 100, "max": 0}),
+                "42",
+            )
+
+    def test_string_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_range", "min": "0"}), "42")
+
+    def test_boolean_bound_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_range", "max": True}), "42")
+
+    def test_negative_tolerance_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_range", "min": 0, "max": 100,
+                     "tolerance": -1}
+                ),
+                "50",
+            )
+
+    def test_non_numeric_tolerance_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_range", "min": 0, "max": 100,
+                     "tolerance": "10"}
+                ),
+                "50",
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_range", "min": 0, "max": 100,
+                     "tolerance": True}
+                ),
+                "50",
+            )
+
+    def test_nan_and_infinite_tolerance_raise(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_range", "min": 0, "max": 100,
+                     "tolerance": float("nan")}
+                ),
+                "50",
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_range", "min": 0, "max": 100,
+                     "tolerance": float("inf")}
+                ),
+                "50",
+            )
+
+    def test_negates_range(self):
+        # The pass verdict negates range on the same bounds and
+        # tolerance whenever the output carries a number, and
+        # the score is all-or-nothing. An output with no number
+        # fails both, so it is pinned separately above.
+        specs = (
+            {"min": 0, "max": 100},
+            {"min": 10},
+            {"max": 10},
+            {"min": -10, "max": -1},
+            {"min": 42, "max": 42},
+            {"min": 0},
+            {"max": 0},
+            {"min": 0, "max": 100, "tolerance": 10},
+            {"min": 10, "tolerance": 5},
+            {"max": 10, "tolerance": 5},
+        )
+        outputs = (
+            "-100",
+            "-11",
+            "-5",
+            "0",
+            "4",
+            "5",
+            "10",
+            "15",
+            "16",
+            "42",
+            "99",
+            "100",
+            "105",
+            "110",
+            "111",
+            "The answer is 42.",
+        )
+        for spec in specs:
+            for output in outputs:
+                ranged = score_case(
+                    _case({"type": "range", **spec}), output
+                )
+                negated = score_case(
+                    _case({"type": "not_range", **spec}), output
+                )
+                self.assertEqual(negated[0], not ranged[0], (spec, output))
+                self.assertEqual(
+                    negated[2], 1.0 if negated[0] else 0.0, (spec, output)
+                )
+
+    def test_flows_through_suite_json(self):
+        suite = Suite.from_dict(
+            {
+                "name": "not-range-demo",
+                "cases": [
+                    {
+                        "id": "out-of-range",
+                        "prompt": "Give a score outside 0 to 100.",
+                        "scorer": {
+                            "type": "not_range",
+                            "min": 0,
+                            "max": 100,
+                        },
+                    }
+                ],
+            }
+        )
+        report = run_suite(suite, lambda prompt: "150")
+        self.assertEqual(report.passed, 1)
+        self.assertEqual(report.results[0].score, 1.0)
+
+
 class TestJsonEqualsScorer(unittest.TestCase):
     def test_exact_object_passes(self):
         ok, detail, score = score_case(
