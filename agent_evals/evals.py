@@ -2026,6 +2026,61 @@ def score_word_count(
     return True, f"word count {n}", 1.0
 
 
+def score_not_word_count(
+    output: str,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+) -> tuple:
+    """Pass when the output's word count falls outside
+    ``[min, max]``.
+
+    The outside-the-bounds counterpart of ``score_word_count``:
+    where that scorer checks that the output has a bounded
+    number of words, this one checks that it does not — an
+    answer that must come in either terse or thorough rather
+    than mid-length, a summary that must not settle into a set
+    word-count band, a reply that must fall under or over a
+    word range rather than inside it. Words are counted the
+    same way ``word_count`` counts them: the
+    whitespace-separated tokens of the stripped output, so
+    punctuation stays attached to its word and runs of
+    whitespace count as one separator. At least one bound is
+    required, and a missing bound is unbounded on that side,
+    so ``{"min": 10}`` passes only below ten words and
+    ``{"max": 50}`` passes only above fifty. A ``min`` of 0
+    always fails, because ``word_count`` passes it for every
+    output: no word count can fall below zero. The score is
+    all-or-nothing, complementing ``word_count``: 1.0 when the
+    count falls outside the band, 0.0 when it falls inside,
+    where ``word_count`` gives partial credit on the approach
+    to the band. Case is irrelevant to counting words, so
+    there is no ``ignore_case`` option, like ``word_count``. A
+    non-integer or negative bound, ``min`` above ``max``, or
+    neither bound given is a scorer error. The pass verdict
+    negates ``word_count`` on the same bounds, and the same
+    bounds agree with ``not_length`` with ``unit="words"`` —
+    both consistency checks are pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "not_word_count scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "not_word_count scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    n = len(output.strip().split())
+    if minimum is not None and n < minimum:
+        return True, f"word count {n} below minimum {minimum}", 1.0
+    if maximum is not None and n > maximum:
+        return True, f"word count {n} above maximum {maximum}", 1.0
+    lo = f"min {minimum}" if minimum is not None else "no minimum"
+    hi = f"max {maximum}" if maximum is not None else "no maximum"
+    return False, f"word count {n} within [{lo}, {hi}]", 0.0
+
+
 def score_unique_words(
     output: str,
     minimum: Optional[int] = None,
@@ -7586,6 +7641,8 @@ SCORER_TYPES = (
      "none of the listed regexes matches anywhere in the output"),
     ("word_count", {"min": 10, "max": 50},
      "the output has a bounded number of words"),
+    ("not_word_count", {"min": 10, "max": 50},
+     "the output has a number of words outside the bounded range"),
     ("unique_words", {"min": 5, "max": 20},
      "the output has a bounded number of distinct words"),
     ("sentence_count", {"min": 2, "max": 5},
@@ -8068,6 +8125,20 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_word_count(output, minimum, maximum)
+    if kind == "not_word_count":
+        minimum = _as_length_bound(spec, "min", kind)
+        maximum = _as_length_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_word_count scorer requires at least one of "
+                "'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_word_count scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_word_count(output, minimum, maximum)
     if kind == "unique_words":
         minimum = _as_length_bound(spec, "min", kind)
         maximum = _as_length_bound(spec, "max", kind)

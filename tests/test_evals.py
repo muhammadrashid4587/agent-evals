@@ -3188,6 +3188,217 @@ class TestWordCountScorer(unittest.TestCase):
             )
 
 
+class TestNotWordCountScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_word_count", "min": 3, "max": 5}),
+            "one two",
+        )
+        self.assertTrue(ok)
+        self.assertIn("word count 2 below minimum 3", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_word_count", "min": 1, "max": 2}),
+            "one two three",
+        )
+        self.assertTrue(ok)
+        self.assertIn("word count 3 above maximum 2", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_word_count", "min": 2, "max": 3}),
+            "one two",
+        )
+        self.assertFalse(ok)
+        self.assertIn("word count 2 within [min 2, max 3]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # Exactly on either bound is inside the band, exactly
+        # where word_count passes.
+        for output in ("one two", "one two three"):
+            ok, _, score = score_case(
+                _case({"type": "not_word_count", "min": 2, "max": 3}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+        ok, _, score = score_case(
+            _case({"type": "not_word_count", "min": 2, "max": 2}),
+            "one two",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_only(self):
+        ok, _, score = score_case(
+            _case({"type": "not_word_count", "min": 3}),
+            "one two",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("one two three", "one two three four five"):
+            ok, detail, score = score_case(
+                _case({"type": "not_word_count", "min": 3}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no maximum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_only(self):
+        ok, _, score = score_case(
+            _case({"type": "not_word_count", "max": 1}),
+            "one two",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("one", "   "):
+            ok, detail, score = score_case(
+                _case({"type": "not_word_count", "max": 1}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no minimum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_min_zero_always_fails(self):
+        # No word count falls below zero, so word_count with a
+        # min of 0 passes every output and this never passes.
+        for output in ("", "   ", "one", "one two three"):
+            ok, _, score = score_case(
+                _case({"type": "not_word_count", "min": 0}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_zero_passes_any_word(self):
+        ok, _, score = score_case(
+            _case({"type": "not_word_count", "max": 0}),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case({"type": "not_word_count", "max": 0}),
+            "one",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_empty_output_below_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_word_count", "min": 2}),
+            "   ",
+        )
+        self.assertTrue(ok)
+        self.assertIn("word count 0 below minimum 2", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_whitespace_and_punctuation_count_like_word_count(self):
+        # Runs of whitespace are one separator and punctuation
+        # stays attached: this is two words, not one or three.
+        ok, _, score = score_case(
+            _case({"type": "not_word_count", "min": 2, "max": 2}),
+            "  hello,   hello\n",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_integral_float_bound_accepted(self):
+        ok, _, score = score_case(
+            _case({"type": "not_word_count", "min": 3.0}),
+            "one two",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_word_count"}), "one two")
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_word_count", "min": 3, "max": 1}),
+                "one two",
+            )
+
+    def test_negative_bound_raises(self):
+        for spec in ({"min": -1}, {"max": -1}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case({"type": "not_word_count", **spec}),
+                    "one",
+                )
+
+    def test_non_integer_bound_raises(self):
+        for spec in ({"min": 1.5}, {"max": "2"}, {"min": True}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case({"type": "not_word_count", **spec}),
+                    "one",
+                )
+
+    def test_negates_word_count(self):
+        # The pass verdict negates word_count on the same bounds
+        # for every output; the score is all-or-nothing, so it
+        # does not simply complement word_count's partial credit
+        # outside the band.
+        outputs = ["", "one", "one two", "one two three",
+                   "one two three four"]
+        for bounds in ({"min": 2, "max": 3}, {"min": 2},
+                       {"max": 2}, {"min": 0}, {"max": 0},
+                       {"min": 2, "max": 2}):
+            for output in outputs:
+                wc_ok, _, wc_score = score_case(
+                    _case({"type": "word_count", **bounds}), output
+                )
+                ok, _, score = score_case(
+                    _case({"type": "not_word_count", **bounds}), output
+                )
+                self.assertEqual(ok, not wc_ok, (bounds, output))
+                self.assertEqual(score, 1.0 if ok else 0.0,
+                                 (bounds, output))
+                if wc_ok:
+                    self.assertEqual(wc_score, 1.0, (bounds, output))
+                    self.assertEqual(score, 0.0, (bounds, output))
+        # Outside the band word_count still earns partial credit
+        # where this scorer earns the full weight.
+        _, _, wc_score = score_case(
+            _case({"type": "word_count", "min": 2}), "only"
+        )
+        self.assertAlmostEqual(wc_score, 0.5)
+        ok, _, score = score_case(
+            _case({"type": "not_word_count", "min": 2}), "only"
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_agrees_with_not_length_in_words(self):
+        outputs = ["", "one", "one two", "one two three"]
+        for bounds in ({"min": 2, "max": 3}, {"min": 2},
+                       {"max": 1}, {"max": 0}):
+            length_spec = {"type": "not_length", "unit": "words"}
+            if "min" in bounds:
+                length_spec["min_length"] = bounds["min"]
+            if "max" in bounds:
+                length_spec["max_length"] = bounds["max"]
+            for output in outputs:
+                ok, _, score = score_case(
+                    _case({"type": "not_word_count", **bounds}), output
+                )
+                len_ok, _, len_score = score_case(
+                    _case(length_spec), output
+                )
+                self.assertEqual(ok, len_ok, (bounds, output))
+                self.assertEqual(score, len_score, (bounds, output))
+
+
 class TestUniqueWordsScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         ok, detail, score = score_case(

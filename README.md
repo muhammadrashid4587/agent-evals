@@ -15,8 +15,8 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and six scorers: exact match, not-exact match, substring, contains-all,
-  contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
+- One hundred and seven scorers: exact match, not-exact match, substring, contains-all,
+  contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, sentence count, keyword density, average sentence length, sentence length variance, average word length, word length variance, readability, syllable count, type-token ratio, hapax ratio, stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path not-numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
@@ -123,6 +123,7 @@ detail; the run continues with the remaining cases.
 | `not_regex_all` | `{"patterns": ["^\\d+$", "yes\|no"]}` | not every listed regex matches anywhere in the output (empty list fails; all-or-nothing; optional `"ignore_case": true`) |
 | `not_regex_any` | `{"patterns": ["^\\d+$", "yes\|no"]}` | none of the listed regexes matches anywhere in the output (empty list passes; all-or-nothing; optional `"ignore_case": true`) |
 | `word_count` | `{"min": 10, "max": 50}` | the output has a bounded number of words (at least one of `min`/`max` required) |
+| `not_word_count` | `{"min": 10, "max": 50}` | the output has a number of words outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing) |
 | `unique_words` | `{"min": 5, "max": 20}` | the output has a bounded number of distinct words (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `sentence_count` | `{"min": 2, "max": 5}` | the output has a bounded number of sentences (at least one of `min`/`max` required) |
 | `keyword_density` | `{"keywords": ["step", "verify"], "min": 0.02, "max": 0.10}` | the output's keyword density (keyword occurrences / total words) falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
@@ -210,12 +211,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and six with an example spec and a one-line
+prints all one hundred and seven with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (106):
+# Scorers (107):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -224,6 +225,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_count                     {"type": "json_path_count", "path": "$.items", "min": 2, "max": 5}  the number of items at the JSON path falls in a bounded range
 #   json_path_not_count                 {"type": "json_path_not_count", "path": "$.items", "min": 2, "max": 5}  the number of items at the JSON path falls outside the bounded range
 #   json_path_not_numeric               {"type": "json_path_not_numeric", "path": "$.result.score", "min": 80, "max": 100}  the number at the JSON path falls outside the bounded range
+#   not_word_count                      {"type": "not_word_count", "min": 10, "max": 50}  the output has a number of words outside the bounded range
 #   json_path_length                    {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
 #   json_path_not_length                {"type": "json_path_not_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls outside the bounded range
 #   json_path_exists                    {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
@@ -2588,6 +2590,33 @@ credit above it, so any word scores 0.0. Case is irrelevant to
 counting words, so there is no `"ignore_case"` option. A
 non-integer or negative bound, `min` above `max`, or neither bound
 given is a scorer error.
+
+The `not_word_count` scorer is the outside-the-bounds
+counterpart of `word_count`: where that scorer checks that the
+output has a bounded number of words, this one checks that it
+does not — an answer that must come in either terse or
+thorough rather than mid-length, a summary that must not
+settle into a set word-count band, a reply that must fall
+under or over a word range rather than inside it. Words are
+counted the same way `word_count` counts them: the
+whitespace-separated tokens of the stripped output, so
+punctuation stays attached to its word and runs of whitespace
+count as one separator. It passes when the count falls below
+`min` or above `max`; at least one bound is required, and a
+missing bound is unbounded on that side, so `{"min": 10}`
+passes only below ten words and `{"max": 50}` passes only
+above fifty. A `min` of 0 always fails, because `word_count`
+passes it for every output: no word count can fall below
+zero. The score is all-or-nothing, complementing
+`word_count`: 1.0 when the count falls outside the band, 0.0
+when it falls inside, where `word_count` gives partial
+credit on the approach to the band. Case is irrelevant to
+counting words, so there is no `"ignore_case"` option, like
+`word_count`. A non-integer or negative bound, `min` above
+`max`, or neither bound given is a scorer error. The pass
+verdict negates `word_count` on the same bounds, and the same
+bounds agree with `not_length` with `"unit": "words"` — both
+consistency checks are pinned in the tests.
 
 The `unique_words` scorer is the vocabulary counterpart of
 `word_count`: it passes when the output has a bounded number of
@@ -5689,7 +5718,7 @@ make demo    # run both example suites through the CLI
   checks against `json_path_numeric` (and agreement with
   `not_range` on the bare number) pinned in tests.~~
   (done in v1.40.0)
-- `not_word_count` scorer: the outside-the-bounds counterpart
+- ~~`not_word_count` scorer: the outside-the-bounds counterpart
   of `word_count` on the bare output — it checks that the
   output's word count falls outside the bounded range (below
   `min` or above `max`), all-or-nothing scoring complementing
@@ -5697,4 +5726,17 @@ make demo    # run both example suites through the CLI
   the approach to the band), a non-integer or negative bound,
   `min` above `max`, or neither bound given rejected as a
   scorer error, and negation consistency checks against
-  `word_count` pinned in tests.
+  `word_count` pinned in tests.~~
+  (done in v1.41.0)
+- `not_unique_words` scorer: the outside-the-bounds
+  counterpart of `unique_words` on the bare output — it checks
+  that the output's distinct word count falls outside the
+  bounded range (below `min` or above `max`), all-or-nothing
+  scoring complementing `unique_words` (where that scorer
+  gives partial credit inside the approach to the band), an
+  optional `"ignore_case": true` case-folding words before
+  deduping like `unique_words`, a non-integer or negative
+  bound, `min` above `max`, neither bound given, or a
+  non-boolean `ignore_case` rejected as a scorer error, and
+  negation consistency checks against `unique_words` pinned
+  in tests.
