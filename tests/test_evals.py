@@ -5875,6 +5875,397 @@ class TestSentenceLengthVarianceScorer(unittest.TestCase):
             )
 
 
+class TestNotSentenceLengthVarianceScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # Sentences of 2 and 2 words: variance 0, below a 1
+        # minimum.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_sentence_length_variance",
+                    "min": 1,
+                    "max": 4,
+                }
+            ),
+            "One two. Three four.",
+        )
+        self.assertTrue(ok)
+        self.assertIn(
+            "sentence length variance 0.00 (sentence lengths 2, 2)",
+            detail,
+        )
+        self.assertIn("below minimum 1", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # Sentences of 1 and 7 words: mean 4, variance 9,
+        # above a 4 maximum.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_sentence_length_variance",
+                    "min": 1,
+                    "max": 4,
+                }
+            ),
+            "One. Two three four five six seven eight.",
+        )
+        self.assertTrue(ok)
+        self.assertIn("sentence length variance 9.00", detail)
+        self.assertIn("above maximum 4", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails(self):
+        # Sentences of 2 and 4 words: variance 1.0, inside
+        # [1, 4].
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_sentence_length_variance",
+                    "min": 1,
+                    "max": 4,
+                }
+            ),
+            "One two. Three four five six.",
+        )
+        self.assertFalse(ok)
+        self.assertIn(
+            "sentence length variance 1.00 "
+            "(sentence lengths 2, 4) within [min 1.0, max 4.0]",
+            detail,
+        )
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # Variance exactly 1.0 is inside the band, exactly
+        # where sentence_length_variance passes.
+        for bounds in ({"min": 1, "max": 4},
+                       {"min": 0.5, "max": 1},
+                       {"min": 1, "max": 1}):
+            ok, _, score = score_case(
+                _case(
+                    {
+                        "type": "not_sentence_length_variance",
+                        **bounds,
+                    }
+                ),
+                "One two. Three four five six.",
+            )
+            self.assertFalse(ok, bounds)
+            self.assertEqual(score, 0.0, bounds)
+
+    def test_fractional_bounds_accepted(self):
+        # Sentences of 1 and 2 words: variance 0.25, below a
+        # 0.5 minimum — a variance is a squared word count, so
+        # bounds need not be integers.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_sentence_length_variance",
+                    "min": 0.5,
+                }
+            ),
+            "One. Two three.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_min_only(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_sentence_length_variance", "min": 1}
+            ),
+            "One two. Three four.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("One two. Three four five six.",
+                       "One. Two three four five six seven eight."):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "not_sentence_length_variance",
+                        "min": 1,
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no maximum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_only(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_sentence_length_variance", "max": 4}
+            ),
+            "One. Two three four five six seven eight.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("One two. Three four five six.", "   "):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "not_sentence_length_variance",
+                        "max": 4,
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no minimum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_min_zero_always_fails_without_max(self):
+        # No variance falls below zero, so
+        # sentence_length_variance with only a min of 0
+        # passes every output and this never passes.
+        for output in ("", "   ", "...", "One two.",
+                       "One. Two three four five six seven eight."):
+            ok, _, score = score_case(
+                _case(
+                    {
+                        "type": "not_sentence_length_variance",
+                        "min": 0,
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_zero_passes_any_variation(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_sentence_length_variance", "max": 0}
+            ),
+            "One two. Three four.",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_sentence_length_variance", "max": 0}
+            ),
+            "One two. Three four five six.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_empty_output_below_positive_minimum_passes(self):
+        # No sentences: a variance of 0 falls below a
+        # positive minimum. Punctuation alone is no sentence
+        # either.
+        for output in ("   ", "..."):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "not_sentence_length_variance",
+                        "min": 1,
+                    }
+                ),
+                output,
+            )
+            self.assertTrue(ok, output)
+            self.assertIn(
+                "sentence length variance 0.00 (0 sentences)",
+                detail,
+            )
+            self.assertIn("below minimum 1", detail)
+            self.assertEqual(score, 1.0, output)
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_sentence_length_variance", "min": 0}
+            ),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_single_sentence_has_zero_variance(self):
+        # One sentence, terminated or not, always varies by 0,
+        # below a 1 minimum.
+        for output in ("One two three.", "Hello world foo bar"):
+            ok, _, score = score_case(
+                _case(
+                    {
+                        "type": "not_sentence_length_variance",
+                        "min": 1,
+                    }
+                ),
+                output,
+            )
+            self.assertTrue(ok, output)
+            self.assertEqual(score, 1.0, output)
+
+    def test_mixed_terminators_count(self):
+        # Sentences of 2, 2, and 2 words: variance 0, below a
+        # 1 minimum.
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_sentence_length_variance", "min": 1}
+            ),
+            "Really now? Yes indeed! Absolutely right.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_repeated_punctuation_is_one_terminator(self):
+        # "Wait... Really?" is two one-word sentences,
+        # variance 0, below a 1 minimum.
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_sentence_length_variance", "min": 1}
+            ),
+            "Wait... Really?",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_abbreviation_is_naive(self):
+        # "Mr. Smith went home." counts as two sentences of 1
+        # and 3 words: variance 1.0, above a 0.5 maximum — the
+        # same naive split sentence_count uses, abbreviations
+        # and all.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_sentence_length_variance",
+                    "max": 0.5,
+                }
+            ),
+            "Mr. Smith went home.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_sentence_length_variance"}),
+                "One. Two.",
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_sentence_length_variance",
+                        "min": 4,
+                        "max": 1,
+                    }
+                ),
+                "One. Two.",
+            )
+
+    def test_negative_bound_raises(self):
+        for spec in ({"min": -1}, {"max": -1}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case(
+                        {
+                            "type": "not_sentence_length_variance",
+                            **spec,
+                        }
+                    ),
+                    "One.",
+                )
+
+    def test_non_numeric_bound_raises(self):
+        for spec in ({"min": "1"}, {"max": "4"}, {"min": True},
+                     {"max": False}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case(
+                        {
+                            "type": "not_sentence_length_variance",
+                            **spec,
+                        }
+                    ),
+                    "One.",
+                )
+
+    def test_non_finite_bound_raises(self):
+        for spec in ({"min": float("nan")},
+                     {"max": float("inf")},
+                     {"min": float("-inf")}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case(
+                        {
+                            "type": "not_sentence_length_variance",
+                            **spec,
+                        }
+                    ),
+                    "One.",
+                )
+
+    def test_negates_sentence_length_variance(self):
+        # The pass verdict negates sentence_length_variance
+        # on the same bounds for every output; the score is
+        # all-or-nothing, so it does not simply complement
+        # sentence_length_variance's partial credit outside
+        # the band.
+        outputs = ["", "   ", "...", "One two. Three four.",
+                   "One two. Three four five six.",
+                   "One. Two three four five six seven eight.",
+                   "Hello world foo bar",
+                   "Mr. Smith went home.", "Wait... Really?"]
+        for bounds in ({"min": 1, "max": 4}, {"min": 1},
+                       {"max": 4}, {"min": 0}, {"max": 0},
+                       {"min": 1, "max": 1},
+                       {"min": 0.25, "max": 0.25}):
+            for output in outputs:
+                var_ok, _, var_score = score_case(
+                    _case(
+                        {
+                            "type": "sentence_length_variance",
+                            **bounds,
+                        }
+                    ),
+                    output,
+                )
+                ok, _, score = score_case(
+                    _case(
+                        {
+                            "type": "not_sentence_length_variance",
+                            **bounds,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(ok, not var_ok, (bounds, output))
+                self.assertEqual(
+                    score, 1.0 if ok else 0.0, (bounds, output)
+                )
+                if var_ok:
+                    self.assertEqual(
+                        var_score, 1.0, (bounds, output)
+                    )
+                    self.assertEqual(score, 0.0, (bounds, output))
+        # Outside the band sentence_length_variance still
+        # earns partial credit where this scorer earns the
+        # full weight: variance 0.25 of a 1 minimum is a
+        # quarter of the way there.
+        _, _, var_score = score_case(
+            _case(
+                {"type": "sentence_length_variance", "min": 1}
+            ),
+            "One. Two three.",
+        )
+        self.assertAlmostEqual(var_score, 0.25)
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_sentence_length_variance", "min": 1}
+            ),
+            "One. Two three.",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+
 class TestAvgWordLengthScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # "hello world": 10 characters in 2 words, average 5.0.
