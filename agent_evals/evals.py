@@ -3362,6 +3362,82 @@ def score_keyword_density(
     )
 
 
+def score_not_keyword_density(
+    output: str,
+    keywords: list,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the output's keyword density falls outside
+    ``[min, max]``.
+
+    The outside-the-bounds counterpart of
+    ``score_keyword_density``: where that scorer checks that
+    the output's keyword density falls in a bounded range,
+    this one checks that it does not — an answer that must
+    either barely name a term or lean on it heavily rather
+    than settle into a middling density, a summary that must
+    fall under or over a keyword-density band rather than
+    inside it. Density is measured the same way
+    ``keyword_density`` measures it: keyword occurrences
+    divided by total words, where words are the
+    whitespace-separated tokens of the stripped output and an
+    occurrence is a token that equals one of the keywords
+    exactly, so ``"step,"`` is not ``"step"`` and
+    ``"stepping"`` is not ``"step"``. At least one bound is
+    required, and a missing bound is unbounded on that side,
+    so ``{"min": 0.02}`` passes only below that density and
+    ``{"max": 0.10}`` passes only above it; bounds must lie
+    in [0, 1] because a density is a fraction of the
+    output's words. A ``min`` of 0 with no ``max``, or a
+    ``max`` of 1 with no ``min``, always fails, because
+    ``keyword_density`` passes it for every output: no
+    density can fall below zero or above one. An output
+    with no words has a density of 0 for this check, so it
+    passes only when that falls below a positive ``min``,
+    negating ``keyword_density`` there too. The score is
+    all-or-nothing, complementing ``keyword_density``: 1.0
+    when the density falls outside the band, 0.0 when it
+    falls inside, where ``keyword_density`` gives partial
+    credit on the approach to the band. With
+    ``ignore_case``, keywords and words are case-folded
+    before comparing, so ``"Step"`` matches ``"step"``,
+    like ``keyword_density``. An empty or missing
+    ``keywords`` list, a non-string or multi-word keyword,
+    a non-numeric bound, a bound outside [0, 1], ``min``
+    above ``max``, neither bound given, or a non-boolean
+    ``ignore_case`` is a scorer error. The pass verdict
+    negates ``keyword_density`` on the same keywords and
+    bounds — that consistency check is pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "not_keyword_density scorer requires at least one of "
+            "'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "not_keyword_density scorer requires 'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    words = output.strip().split()
+    total = len(words)
+    folded_keywords = {_fold(keyword, ignore_case) for keyword in keywords}
+    hits = sum(
+        1 for word in words if _fold(word, ignore_case) in folded_keywords
+    )
+    density = hits / total if total else 0.0
+    detail = f"keyword density {density:.3f} ({hits} of {total} words)"
+    if minimum is not None and density < minimum:
+        return True, f"{detail}, below minimum {minimum}", 1.0
+    if maximum is not None and density > maximum:
+        return True, f"{detail}, above maximum {maximum}", 1.0
+    lo = f"min {minimum}" if minimum is not None else "no minimum"
+    hi = f"max {maximum}" if maximum is not None else "no maximum"
+    return False, f"{detail} within [{lo}, {hi}]", 0.0
+
+
 def _check_shape(value: Any, schema: Any, path: str = "$") -> Optional[str]:
     """Return the first shape mismatch as a string, or None if it matches.
 
@@ -7784,6 +7860,8 @@ SCORER_TYPES = (
      "the output has a number of sentences outside the bounded range"),
     ("keyword_density", {"keywords": ["step", "verify"], "min": 0.02, "max": 0.10},
      "keyword density falls in a bounded range"),
+    ("not_keyword_density", {"keywords": ["step", "verify"], "min": 0.02, "max": 0.10},
+     "keyword density falls outside the bounded range"),
     ("avg_sentence_length", {"min": 8, "max": 25},
      "average words per sentence falls in a bounded range"),
     ("sentence_length_variance", {"min": 1, "max": 4},
@@ -7987,7 +8065,8 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``not_exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
     ``contains_regex``, ``regex_count``, ``not_regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_not_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, ``not_unique_words``, and
-    ``keyword_density``, ``type_token_ratio``, ``hapax_ratio``, and
+    ``keyword_density``, ``not_keyword_density``, ``type_token_ratio``,
+    ``hapax_ratio``, and
     ``stopword_ratio``, and ``content_word_ratio``
     scorers accept an optional
     ``"ignore_case": true`` in the spec:
@@ -8435,6 +8514,27 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_keyword_density(
+            output,
+            keywords,
+            minimum,
+            maximum,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "not_keyword_density":
+        keywords = _as_keyword_list(spec, kind)
+        minimum = _as_density_bound(spec, "min", kind)
+        maximum = _as_density_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "not_keyword_density scorer requires at least one of "
+                "'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "not_keyword_density scorer requires 'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_not_keyword_density(
             output,
             keywords,
             minimum,

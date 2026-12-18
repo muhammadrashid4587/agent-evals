@@ -4636,6 +4636,498 @@ class TestKeywordDensityScorer(unittest.TestCase):
             )
 
 
+class TestNotKeywordDensityScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # 1 hit in 20 words: density 0.05, below a 0.10 minimum.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "min": 0.1,
+                    "max": 0.5,
+                }
+            ),
+            "step one two three four five six seven eight nine ten "
+            "eleven twelve thirteen fourteen fifteen sixteen "
+            "seventeen eighteen nineteen",
+        )
+        self.assertTrue(ok)
+        self.assertIn("keyword density 0.050 (1 of 20 words)", detail)
+        self.assertIn("below minimum 0.1", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # 3 hits in 10 words: density 0.30, above a 0.20 maximum.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "min": 0.05,
+                    "max": 0.2,
+                }
+            ),
+            "step step step one two three four five six seven",
+        )
+        self.assertTrue(ok)
+        self.assertIn("keyword density 0.300 (3 of 10 words)", detail)
+        self.assertIn("above maximum 0.2", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails(self):
+        # 4 hits in 8 words: density 0.5, inside [0.4, 0.6].
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step", "verify"],
+                    "min": 0.4,
+                    "max": 0.6,
+                }
+            ),
+            "step one step two verify three step four",
+        )
+        self.assertFalse(ok)
+        self.assertIn(
+            "keyword density 0.500 (4 of 8 words) "
+            "within [min 0.4, max 0.6]",
+            detail,
+        )
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # Density exactly 0.1 is inside the band, exactly where
+        # keyword_density passes.
+        for bounds in ({"min": 0.1, "max": 0.5},
+                       {"min": 0.05, "max": 0.1},
+                       {"min": 0.1, "max": 0.1}):
+            ok, _, score = score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": ["step"],
+                        **bounds,
+                    }
+                ),
+                "step one two three four five six seven eight nine",
+            )
+            self.assertFalse(ok, bounds)
+            self.assertEqual(score, 0.0, bounds)
+
+    def test_min_only(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "min": 0.2,
+                }
+            ),
+            "step one two three four five six seven eight nine",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("step one step two", "step step"):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": ["step"],
+                        "min": 0.2,
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no maximum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_only(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "max": 0.1,
+                }
+            ),
+            "step one step two",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        for output in ("one two three", "   "):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": ["step"],
+                        "max": 0.1,
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("no minimum", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_min_zero_always_fails_without_max(self):
+        # No density falls below zero, so keyword_density with
+        # only a min of 0 passes every output and this never
+        # passes.
+        for output in ("", "   ", "one two", "step step"):
+            ok, _, score = score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": ["step"],
+                        "min": 0,
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_one_always_fails_without_min(self):
+        # No density rises above one either.
+        for output in ("", "   ", "one two", "step step"):
+            ok, _, score = score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": ["step"],
+                        "max": 1,
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_zero_passes_any_keyword(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "max": 0,
+                }
+            ),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "max": 0,
+                }
+            ),
+            "step one",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_empty_output_below_positive_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "min": 0.05,
+                }
+            ),
+            "   ",
+        )
+        self.assertTrue(ok)
+        self.assertIn("keyword density 0.000 (0 of 0 words)", detail)
+        self.assertIn("below minimum 0.05", detail)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "min": 0,
+                }
+            ),
+            "   ",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case_matches(self):
+        # "Step" and "STEP" are 2 of 4 words with ignore_case:
+        # density 0.5, above a 0.4 maximum.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "max": 0.4,
+                    "ignore_case": True,
+                }
+            ),
+            "Step one STEP two",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        # Without it, neither capitalised token matches, so the
+        # density is 0 and inside the band.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "max": 0.4,
+                }
+            ),
+            "Step one STEP two",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_punctuation_and_substrings_do_not_count(self):
+        # "step," and "stepping" are not the keyword "step":
+        # density 0, below a positive minimum.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "min": 0.1,
+                }
+            ),
+            "step, stepping along",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_keywords_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_keyword_density", "min": 0.1}),
+                "step one",
+            )
+
+    def test_empty_keywords_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": [],
+                        "min": 0.1,
+                    }
+                ),
+                "step one",
+            )
+
+    def test_non_string_keyword_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": ["step", 7],
+                        "min": 0.1,
+                    }
+                ),
+                "step one",
+            )
+
+    def test_empty_string_keyword_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": [""],
+                        "min": 0.1,
+                    }
+                ),
+                "step one",
+            )
+
+    def test_multiword_keyword_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": ["step by step"],
+                        "min": 0.1,
+                    }
+                ),
+                "step by step",
+            )
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": ["step"],
+                    }
+                ),
+                "step one",
+            )
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": ["step"],
+                        "min": 0.5,
+                        "max": 0.1,
+                    }
+                ),
+                "step one",
+            )
+
+    def test_negative_bound_raises(self):
+        for spec in ({"min": -0.1}, {"max": -0.1}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case(
+                        {
+                            "type": "not_keyword_density",
+                            "keywords": ["step"],
+                            **spec,
+                        }
+                    ),
+                    "step one",
+                )
+
+    def test_bound_above_one_raises(self):
+        for spec in ({"min": 1.5}, {"max": 1.5}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case(
+                        {
+                            "type": "not_keyword_density",
+                            "keywords": ["step"],
+                            **spec,
+                        }
+                    ),
+                    "step one",
+                )
+
+    def test_non_numeric_bound_raises(self):
+        for spec in ({"min": "0.1"}, {"max": True}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case(
+                        {
+                            "type": "not_keyword_density",
+                            "keywords": ["step"],
+                            **spec,
+                        }
+                    ),
+                    "step one",
+                )
+
+    def test_nan_and_infinite_bound_raises(self):
+        for spec in ({"min": float("nan")}, {"max": float("inf")}):
+            with self.assertRaises(ValueError, msg=str(spec)):
+                score_case(
+                    _case(
+                        {
+                            "type": "not_keyword_density",
+                            "keywords": ["step"],
+                            **spec,
+                        }
+                    ),
+                    "step one",
+                )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_keyword_density",
+                        "keywords": ["step"],
+                        "min": 0.1,
+                        "ignore_case": "yes",
+                    }
+                ),
+                "step one",
+            )
+
+    def test_negates_keyword_density(self):
+        # The pass verdict negates keyword_density on the same
+        # keywords and bounds for every output; the score is
+        # all-or-nothing, so it does not simply complement
+        # keyword_density's partial credit outside the band.
+        outputs = ["", "   ", "one two three four", "step one",
+                   "step one step two", "Step one STEP two",
+                   "step, stepping along",
+                   "step one two three four five six seven eight nine"]
+        for bounds in ({"min": 0.1, "max": 0.5}, {"min": 0.2},
+                       {"max": 0.2}, {"min": 0}, {"max": 0},
+                       {"max": 1}, {"min": 0.5, "max": 0.5}):
+            for ignore_case in (False, True):
+                spec = {
+                    "keywords": ["step", "verify"],
+                    **bounds,
+                    "ignore_case": ignore_case,
+                }
+                for output in outputs:
+                    kd_ok, _, kd_score = score_case(
+                        _case({"type": "keyword_density", **spec}),
+                        output,
+                    )
+                    ok, _, score = score_case(
+                        _case({"type": "not_keyword_density", **spec}),
+                        output,
+                    )
+                    self.assertEqual(
+                        ok, not kd_ok, (spec, output)
+                    )
+                    self.assertEqual(
+                        score, 1.0 if ok else 0.0, (spec, output)
+                    )
+                    if kd_ok:
+                        self.assertEqual(
+                            kd_score, 1.0, (spec, output)
+                        )
+                        self.assertEqual(
+                            score, 0.0, (spec, output)
+                        )
+        # Outside the band keyword_density still earns partial
+        # credit where this scorer earns the full weight.
+        _, _, kd_score = score_case(
+            _case(
+                {
+                    "type": "keyword_density",
+                    "keywords": ["step"],
+                    "min": 0.2,
+                }
+            ),
+            "step one two three four five six seven eight nine",
+        )
+        self.assertAlmostEqual(kd_score, 0.5)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_keyword_density",
+                    "keywords": ["step"],
+                    "min": 0.2,
+                }
+            ),
+            "step one two three four five six seven eight nine",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+
 class TestAvgSentenceLengthScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # 7 words in 2 sentences: average 3.5.
