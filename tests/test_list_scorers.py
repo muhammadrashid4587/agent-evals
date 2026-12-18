@@ -65,6 +65,7 @@ EXPECTED_TYPES = [
     "stopword_ratio",
     "not_stopword_ratio",
     "content_word_ratio",
+    "not_content_word_ratio",
     "contains_regex",
     "json_schema",
     "json_not_schema",
@@ -192,7 +193,7 @@ class TestListScorersCli(unittest.TestCase):
     def test_lists_scorers_with_no_suite_and_no_agent(self):
         code, out = self._run(["--list-scorers"])
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (119):", out)
+        self.assertIn("Scorers (120):", out)
         for kind in EXPECTED_TYPES:
             self.assertIn(kind, out)
         self.assertIn('"type": "exact"', out)
@@ -326,6 +327,11 @@ class TestListScorersCli(unittest.TestCase):
         self.assertIn('"type": "not_stopword_ratio"', out)
         self.assertIn(
             "stopword ratio falls outside the bounded range",
+            out,
+        )
+        self.assertIn('"type": "not_content_word_ratio"', out)
+        self.assertIn(
+            "content word ratio falls outside the bounded range",
             out,
         )
         self.assertIn('"type": "json_path_exists"', out)
@@ -629,7 +635,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--agent", "does.not.exist:agent"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (119):", out)
+        self.assertIn("Scorers (120):", out)
 
     def test_list_scorers_never_reads_a_suite(self):
         # A nonexistent suite path must not matter either: listing
@@ -638,7 +644,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--suite", "does/not/exist.json"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (119):", out)
+        self.assertIn("Scorers (120):", out)
 
     def test_suite_still_required_without_list_scorers(self):
         with self.assertRaises(SystemExit) as caught:

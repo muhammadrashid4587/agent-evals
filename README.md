@@ -15,8 +15,8 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and nineteen scorers: exact match, not-exact match, substring, contains-all,
-  contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, not-unique-words, sentence count, not-sentence-count, keyword density, not-keyword-density, average sentence length, not-average sentence length, sentence length variance, not-sentence-length variance, average word length, not-average word length, word length variance, not-word-length variance, readability, not-readability, syllable count, not-syllable count, type-token ratio, not-type-token ratio, hapax ratio, not-hapax ratio, stopword ratio, not-stopword ratio, content word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
+- One hundred and twenty scorers: exact match, not-exact match, substring, contains-all,
+  contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, not-unique-words, sentence count, not-sentence-count, keyword density, not-keyword-density, average sentence length, not-average sentence length, sentence length variance, not-sentence-length variance, average word length, not-average word length, word length variance, not-word-length variance, readability, not-readability, syllable count, not-syllable count, type-token ratio, not-type-token ratio, hapax ratio, not-hapax ratio, stopword ratio, not-stopword ratio, content word ratio, not-content-word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path not-numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
@@ -149,6 +149,7 @@ detail; the run continues with the remaining cases.
 | `stopword_ratio` | `{"min": 0.1, "max": 0.4}` | the output's stopword ratio (words in the built-in English stopword list / total words) falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `not_stopword_ratio` | `{"min": 0.1, "max": 0.4}` | the output's stopword ratio (words in the built-in English stopword list / total words) falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; optional `"ignore_case": true`) |
 | `content_word_ratio` | `{"min": 0.6, "max": 0.9}` | the output's content word ratio (words not in the built-in English stopword list / total words) falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
+| `not_content_word_ratio` | `{"min": 0.6, "max": 0.9}` | the output's content word ratio (words not in the built-in English stopword list / total words) falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; optional `"ignore_case": true`) |
 | `contains_regex` | `{"pattern": "^\\d+$"}` | the regex matches anywhere in the output (optional `"ignore_case": true` for a case-insensitive match; a non-string `pattern` is a scorer error) |
 | `json_schema` | `{"schema": {"name": "str", "age": "int"}}` | output is valid JSON with the given shape |
 | `json_not_schema` | `{"schema": {"error": "str"}}` | output is valid JSON without the given shape (extra fields do not stop the shape matching; invalid JSON fails) |
@@ -223,12 +224,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and nineteen with an example spec and a one-line
+prints all one hundred and twenty with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (119):
+# Scorers (120):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -250,6 +251,7 @@ python -m agent_evals.cli --list-scorers
 #   not_type_token_ratio                {"type": "not_type_token_ratio", "min": 0.5, "max": 0.9}  type-token ratio falls outside the bounded range
 #   not_hapax_ratio                     {"type": "not_hapax_ratio", "min": 0.5, "max": 0.9}  hapax ratio falls outside the bounded range
 #   not_stopword_ratio                  {"type": "not_stopword_ratio", "min": 0.1, "max": 0.4}  stopword ratio falls outside the bounded range
+#   not_content_word_ratio              {"type": "not_content_word_ratio", "min": 0.6, "max": 0.9}  content word ratio falls outside the bounded range
 #   json_path_length                    {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls in a bounded range
 #   json_path_not_length                {"type": "json_path_not_length", "path": "$.message", "min": 5, "max": 50}  the length of the value at the JSON path falls outside the bounded range
 #   json_path_exists                    {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
@@ -3529,6 +3531,52 @@ non-finite, or boolean bound, a bound outside [0, 1], `min`
 above `max`, or neither bound given is a scorer error, and a
 non-boolean `ignore_case` is one too.
 
+The `not_content_word_ratio` scorer is the
+outside-the-bounds counterpart of `content_word_ratio`:
+where that scorer checks that the share of words not in
+the built-in English stopword list falls in a bounded
+range, this one checks that it does not — an answer
+that must either stay padded with function words or
+read as dense content rather than settle into a
+middling content-word share, a summary that must fall
+under or over a content-word-ratio band rather than
+inside it. The ratio is measured the same way
+`content_word_ratio` measures it: the count of words
+not in the built-in English stopword list divided by
+the total word count, where words are the
+whitespace-separated tokens of the stripped output
+and a word is a content word by exact token like
+`unique_words`, so `"the,"` and `"the"` are different
+words and the first is a content word even though the
+second is a stopword — the tokenization is deliberately
+naive, it knows nothing about punctuation. The list
+itself is lowercase, so without `"ignore_case"` a
+capitalised `"The"` is a content word; with
+`"ignore_case": true` words are case-folded before
+comparing, so it is a stopword, like
+`content_word_ratio`. It passes when the ratio falls
+below `min` or above `max`; at least one bound is
+required, and a missing bound is unbounded on that
+side, so `{"min": 0.6}` passes only below that ratio
+and `{"max": 0.9}` passes only above it, and bounds
+must lie in [0, 1] because a ratio is a fraction of
+the output's words. A `min` of 0 with no `max`, or a
+`max` of 1 with no `min`, always fails, because
+`content_word_ratio` passes it for every output: no
+ratio can fall below zero or above one. An output with
+no words has a ratio of 0 for this check, so it passes
+only when that falls below a positive `min`, negating
+`content_word_ratio` there too. The score is
+all-or-nothing, complementing `content_word_ratio`:
+1.0 when the ratio falls outside the band, 0.0 when it
+falls inside, where `content_word_ratio` gives partial
+credit on the approach to the band. A non-numeric,
+non-finite, or boolean bound, a bound outside [0, 1],
+`min` above `max`, neither bound given, or a
+non-boolean `ignore_case` is a scorer error. The pass
+verdict negates `content_word_ratio` on the same
+bounds — that consistency check is pinned in the tests.
+
 The `length` scorer is for output that must be a certain size — a
 summary that has to fit in a tweet, an answer that has to be at least
 a paragraph, a code snippet that must not ramble. It passes when the
@@ -3684,7 +3732,7 @@ consistency checks are pinned in the tests.
 
 The `exact` and `not_exact` scorers and the fourteen string scorers — `contains`, `contains_all`,
 `contains_any`, `not_contains`, `not_contains_all`, `not_contains_any`, `not_keyword_order`, `count`, `not_count`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `one_of`, `not_one_of` — and the
-`fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `not_regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, `not_regex_any`, `unique_words`, `not_unique_words`, `keyword_density`, `not_keyword_density`, `type_token_ratio`, `not_type_token_ratio`, `hapax_ratio`, `not_hapax_ratio`, `stopword_ratio`, `not_stopword_ratio`, `content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_not_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
+`fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `not_regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, `not_regex_any`, `unique_words`, `not_unique_words`, `keyword_density`, `not_keyword_density`, `type_token_ratio`, `not_type_token_ratio`, `hapax_ratio`, `not_hapax_ratio`, `stopword_ratio`, `not_stopword_ratio`, `content_word_ratio`, `not_content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_not_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
 `{"type": "exact", "expected": "Hello", "ignore_case": true}`.
 When set, the expected strings and the output are case-folded
@@ -6383,7 +6431,7 @@ make demo    # run both example suites through the CLI
   and negation consistency checks against
   `stopword_ratio` pinned in tests.~~
   (done in v1.53.0)
-- `not_content_word_ratio` scorer: the
+- ~~`not_content_word_ratio` scorer: the
   outside-the-bounds counterpart of
   `content_word_ratio` on the bare output — it checks
   that the output's content word ratio falls outside
@@ -6397,4 +6445,19 @@ make demo    # run both example suites through the CLI
   `min` above `max`, neither bound given, or a
   non-boolean `ignore_case` rejected as a scorer error,
   and negation consistency checks against
-  `content_word_ratio` pinned in tests.
+  `content_word_ratio` pinned in tests.~~
+  (done in v1.54.0)
+- `json_path_not_word_count` scorer: the
+  outside-the-bounds counterpart of
+  `json_path_word_count` — it checks that the word
+  count of the string at a JSON path falls outside
+  the bounded range (below `min` or above `max`),
+  all-or-nothing scoring complementing
+  `json_path_word_count` (where that scorer gives
+  partial credit on the approach to the band), with a
+  missing path, invalid JSON, a non-string value, a
+  non-integer or negative bound, `min` above `max`, or
+  neither bound given rejected or failing like
+  `json_path_word_count`, and negation consistency
+  checks against `json_path_word_count` on the bare
+  string pinned in tests.
