@@ -180,6 +180,7 @@ detail; the run continues with the remaining cases.
 | `json_path_word_count` | `{"path": "$.summary", "min": 10, "max": 50}` | the string at the JSON path has a bounded number of words (at least one of `min`/`max` required) |
 | `json_path_not_word_count` | `{"path": "$.summary", "min": 10, "max": 50}` | the string at the JSON path has a number of words outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; invalid JSON, a missing path, or a non-string value fails) |
 | `json_path_unique_words` | `{"path": "$.summary", "min": 5, "max": 20}` | the string at the JSON path has a bounded number of distinct words (at least one of `min`/`max` required; optional `"ignore_case": true`) |
+| `json_path_not_unique_words` | `{"path": "$.summary", "min": 5, "max": 20}` | the string at the JSON path has a number of distinct words outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; optional `"ignore_case": true`; invalid JSON, a missing path, or a non-string value fails) |
 | `json_path_sentence_count` | `{"path": "$.summary", "min": 2, "max": 5}` | the string at the JSON path has a bounded number of sentences (at least one of `min`/`max` required) |
 | `json_path_avg_sentence_length` | `{"path": "$.summary", "min": 8, "max": 25}` | the average words per sentence of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_sentence_length_variance` | `{"path": "$.summary", "min": 1, "max": 4}` | the sentence-length variance of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
@@ -230,7 +231,7 @@ description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (121):
+# Scorers (122):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -274,6 +275,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_word_count                {"type": "json_path_word_count", "path": "$.summary", "min": 10, "max": 50}  the string at the JSON path has a bounded number of words
 #   json_path_not_word_count            {"type": "json_path_not_word_count", "path": "$.summary", "min": 10, "max": 50}  the string at the JSON path has a number of words outside the bounded range
 #   json_path_unique_words              {"type": "json_path_unique_words", "path": "$.summary", "min": 5, "max": 20}  the string at the JSON path has a bounded number of distinct words
+#   json_path_not_unique_words          {"type": "json_path_not_unique_words", "path": "$.summary", "min": 5, "max": 20}  the string at the JSON path has a number of distinct words outside the bounded range
 #   json_path_sentence_count            {"type": "json_path_sentence_count", "path": "$.summary", "min": 2, "max": 5}  the string at the JSON path has a bounded number of sentences
 #   json_path_avg_sentence_length       {"type": "json_path_avg_sentence_length", "path": "$.summary", "min": 8, "max": 25}  the average words per sentence of the string at the JSON path falls in a bounded range
 #   json_path_sentence_length_variance  {"type": "json_path_sentence_length_variance", "path": "$.summary", "min": 1, "max": 4}  the sentence-length variance of the string at the JSON path falls in a bounded range
@@ -1140,6 +1142,50 @@ non-integer or negative bound, `min` above `max`, neither bound
 given, or a malformed path is a scorer error. The same string
 scored the same way agrees with `unique_words` on the bare
 string — that consistency check is pinned in the tests.
+
+The `json_path_not_unique_words` scorer is the
+outside-the-bounds counterpart of
+`json_path_unique_words`: where that scorer checks that a
+string at a path uses a bounded vocabulary, this one checks
+that it does not — a summary that must stay either terse in
+vocabulary or richly varied rather than settle into a set
+band, a list of tags that must not use a middling number of
+different terms, a reply that must fall under or over a
+distinct-word range rather than inside it. Words are counted
+the same way `json_path_unique_words` counts them: the
+whitespace-separated tokens of the stripped value,
+distinctness by exact token, so `"hello,"` and `"hello"` are
+different words and repeats count once. It passes when the
+distinct-word count falls outside `[min, max]` — below `min`
+or above `max`; at least one bound is required, and a missing
+bound is unbounded on that side, so `{"min": 5}` passes only
+below five distinct words and `{"max": 20}` passes only above
+twenty. A `min` of 0 always fails on a string value, because
+`json_path_unique_words` passes it for every distinct-word
+count: no count can fall below zero. It uses the same path
+language, so `$.summary` and `items[0].title` both work, and
+the same failure modes: an output that is not valid JSON
+fails with a score of 0.0 rather than passing, a missing key
+or index fails the same way, and a value at the path that is
+not a string — a number, a bool, null, an object — fails too,
+because only a string has words to count, so a number `42`
+has no distinct-word count even though its string form would
+be one word; on those inputs this is not a bare negation of
+`json_path_unique_words`, which also fails them. The score is
+all-or-nothing, complementing `json_path_unique_words` on a
+string value: 1.0 when the count falls outside the band, 0.0
+when it falls inside, where `json_path_unique_words` gives
+partial credit on the approach to the band. With
+`"ignore_case": true`, words are case-folded before deduping
+like `json_path_unique_words`, so `"The"` and `"the"` count
+as one word. A missing `path`, a malformed path, a
+non-integer or negative bound, `min` above `max`, neither
+bound given, or a non-boolean `ignore_case` is a scorer
+error. On a string value the pass verdict negates
+`json_path_unique_words` on the same path, bounds, and
+`ignore_case`, and the same string scored the same way agrees
+with `not_unique_words` on the bare string — both consistency
+checks are pinned in the tests.
 
 The `json_path_sentence_count` scorer is the sentence-count
 counterpart of `json_path`: where that scorer checks that the
@@ -6504,7 +6550,7 @@ make demo    # run both example suites through the CLI
   checks against `json_path_word_count` on the bare
   string pinned in tests.~~
   (done in v1.55.0)
-- `json_path_not_unique_words` scorer: the
+- ~~`json_path_not_unique_words` scorer: the
   outside-the-bounds counterpart of
   `json_path_unique_words` — it checks that the
   distinct-word count of the string at a JSON path
@@ -6520,4 +6566,19 @@ make demo    # run both example suites through the CLI
   rejected or failing like `json_path_unique_words`,
   and negation consistency checks against
   `json_path_unique_words` on the bare string pinned
-  in tests.
+  in tests.~~
+  (done in v1.56.0)
+- `json_path_not_sentence_count` scorer: the
+  outside-the-bounds counterpart of
+  `json_path_sentence_count` — it checks that the
+  sentence count of the string at a JSON path falls
+  outside the bounded range (below `min` or above
+  `max`), all-or-nothing scoring complementing
+  `json_path_sentence_count` (where that scorer gives
+  partial credit on the approach to the band), with a
+  missing path, invalid JSON, a non-string value, a
+  non-integer or negative bound, `min` above `max`, or
+  neither bound given rejected or failing like
+  `json_path_sentence_count`, and negation consistency
+  checks against `json_path_sentence_count` on the
+  bare string pinned in tests.
