@@ -8031,6 +8031,112 @@ def score_json_path_stopword_ratio(
     return passed, f"{detail} at {path}", score
 
 
+def score_json_path_not_stopword_ratio(
+    output: str,
+    path: str,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON has a
+    stopword ratio outside ``[min, max]``.
+
+    The outside-the-bounds counterpart of
+    ``score_json_path_stopword_ratio``: where that scorer checks
+    that a string at a path stays information-dense within a
+    bounded range, this one checks that it does not stay in
+    that range — a summary that must either stay
+    information-dense with almost no filler or read naturally
+    with plenty of function words rather than settle into a
+    middling stopword share, a reply that must fall under or
+    over a stopword-ratio band rather than inside it. The
+    ratio is measured the same way
+    ``json_path_stopword_ratio`` measures it, like
+    ``stopword_ratio``: the count of words in the built-in
+    English stopword list (``STOPWORDS``) divided by the total
+    word count, so 1.0 means the value is nothing but function
+    words and a low ratio means it is dense with content
+    words — a ratio of 0.5 on six words is three stopwords.
+    Words are the whitespace-separated tokens of the stripped
+    value, counted the same way ``word_count`` counts words,
+    and a word is a stopword by exact token like
+    ``unique_words``, so ``"the,"`` and ``"the"`` are
+    different words and only the second is a stopword — the
+    tokenization is deliberately naive, it knows nothing about
+    punctuation. The list itself is lowercase, so without
+    ``ignore_case`` a capitalised ``"The"`` at the start of a
+    sentence is not a stopword; with ``ignore_case`` words are
+    case-folded before comparing, so it is, like
+    ``json_path_stopword_ratio``; the detail still names the
+    ratio, not the folded words. The path is the same dotted
+    language ``json_path`` uses (optional ``$`` prefix,
+    ``[n]`` array indices), so ``$.summary`` and
+    ``items[0].title`` both work. At least one bound is
+    required, and a missing bound is unbounded on that side,
+    so ``{"min": 0.1}`` passes only below that ratio and
+    ``{"max": 0.4}`` passes only above it; bounds must lie in
+    [0, 1] because a ratio is a fraction of the value's words.
+    A ``min`` of 0 with no ``max``, or a ``max`` of 1 with no
+    ``min``, always fails, because
+    ``json_path_stopword_ratio`` passes it for every string
+    value: no ratio can fall below zero or above one. A value
+    with no words has a ratio of 0 for this check, so it passes
+    only when that falls below a positive ``min``, negating
+    ``json_path_stopword_ratio`` there too. An output that is
+    not valid JSON fails with a score of 0.0 rather than
+    passing, a missing key or index fails the same way, and a
+    value at the path that is not a string — a number, a bool,
+    null, an object — fails too, because only a string has
+    words to measure, so a number ``42`` has no stopword ratio
+    even though its string form would be one word; on those
+    inputs this is not a bare negation of
+    ``json_path_stopword_ratio``, which also fails them. The
+    score is all-or-nothing, complementing
+    ``json_path_stopword_ratio`` on a string value: 1.0 when
+    the ratio falls outside the band, 0.0 when it falls
+    inside, where ``json_path_stopword_ratio`` gives partial
+    credit on the approach to the band. A missing ``path``, a
+    malformed path, a non-numeric, non-finite, or boolean
+    bound, a bound outside [0, 1], ``min`` above ``max``,
+    neither bound given, or a non-boolean ``ignore_case`` is
+    a scorer error. On a string value the pass verdict negates
+    ``json_path_stopword_ratio`` on the same path and bounds,
+    and the same string scored the same way agrees with
+    ``not_stopword_ratio`` on the bare string — both
+    consistency checks are pinned in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "json_path_not_stopword_ratio scorer requires at "
+            "least one of 'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "json_path_not_stopword_ratio scorer requires "
+            "'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    passed, detail, score = score_not_stopword_ratio(
+        extracted, minimum, maximum, ignore_case
+    )
+    return passed, f"{detail} at {path}", score
+
+
 def score_json_path_content_word_ratio(
     output: str,
     path: str,
@@ -9837,6 +9943,8 @@ SCORER_TYPES = (
      "the hapax ratio of the string at the JSON path falls outside the bounded range"),
     ("json_path_stopword_ratio", {"path": "$.summary", "min": 0.1, "max": 0.4},
      "the stopword ratio of the string at the JSON path falls in a bounded range"),
+    ("json_path_not_stopword_ratio", {"path": "$.summary", "min": 0.1, "max": 0.4},
+     "the stopword ratio of the string at the JSON path falls outside the bounded range"),
     ("json_path_content_word_ratio", {"path": "$.summary", "min": 0.6, "max": 0.9},
      "the content word ratio of the string at the JSON path falls in a bounded range"),
     ("json_path_keyword_density", {"path": "$.summary", "keywords": ["step", "verify"], "min": 0.02, "max": 0.10},
@@ -11534,6 +11642,31 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_json_path_stopword_ratio(
+            output,
+            str(spec["path"]),
+            minimum,
+            maximum,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_not_stopword_ratio":
+        if "path" not in spec:
+            raise ValueError(
+                "json_path_not_stopword_ratio scorer requires a 'path'"
+            )
+        minimum = _as_density_bound(spec, "min", kind)
+        maximum = _as_density_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "json_path_not_stopword_ratio scorer requires at "
+                "least one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "json_path_not_stopword_ratio scorer requires "
+                "'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_json_path_not_stopword_ratio(
             output,
             str(spec["path"]),
             minimum,

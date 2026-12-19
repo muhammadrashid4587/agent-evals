@@ -24122,6 +24122,239 @@ class TestJsonPathStopwordRatioScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathNotStopwordRatioScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # "cats dogs birds" — no stopwords: 0.0, below the
+        # 0.1 minimum.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.1, "max": 0.4}),
+            '{"summary": "cats dogs birds"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("stopword ratio 0.000 (0 of 3 words are stopwords), below minimum 0.1", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # "the and of the" — every word a stopword: 1.0,
+        # above the 0.4 maximum.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.1, "max": 0.4}),
+            '{"summary": "the and of the"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("stopword ratio 1.000 (4 of 4 words are stopwords), above maximum 0.4", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails_all_or_nothing(self):
+        # "the cat sat on the mat" — 3 of 6 words are
+        # stopwords: 0.5 is inside [0.4, 0.6], the band
+        # json_path_stopword_ratio passes; no partial credit.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.4, "max": 0.6}),
+            '{"summary": "the cat sat on the mat"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("stopword ratio 0.500 (3 of 6 words are stopwords) within [min 0.4, max 0.6]", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # The band is inclusive: exactly 0.5 is inside
+        # [0.5, 0.5].
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.5, "max": 0.5}),
+            '{"summary": "the cat sat on the mat"}',
+        )
+        self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_min_only_passes_below_and_fails_at_or_above(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.1}),
+            '{"summary": "cats dogs birds"}',
+        )
+        self.assertTrue(ok); self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.5}),
+            '{"summary": "the cat sat on the mat"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [min 0.5, no maximum]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only_passes_above_and_fails_at_or_below(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "max": 0.4}),
+            '{"summary": "the and of the"}',
+        )
+        self.assertTrue(ok); self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "max": 0.6}),
+            '{"summary": "the cat sat on the mat"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [no minimum, max 0.6]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_and_max_one_always_fail(self):
+        for value in ("", "the cat"):
+            for bounds in ({"min": 0}, {"max": 1}):
+                with self.subTest(value=value, bounds=bounds):
+                    ok, _, score = score_case(
+                        _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", **bounds}),
+                        '{"summary": ' + json.dumps(value) + "}",
+                    )
+                    self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_no_words_passes_only_when_zero_outside_band(self):
+        for value in ("", "   "):
+            with self.subTest(value=value):
+                ok, detail, score = score_case(
+                    _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.1}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertTrue(ok)
+                self.assertIn("stopword ratio 0.000 (0 of 0 words are stopwords), below minimum 0.1", detail)
+                self.assertEqual(score, 1.0)
+                ok, _, score = score_case(
+                    _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "max": 0.4}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertFalse(ok); self.assertEqual(score, 0.0)
+                ok, _, score = score_case(
+                    _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0, "max": 0}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_ignore_case_folds_before_counting(self):
+        # Without ignore_case, "The" is not in the lowercase
+        # list, so only "and" counts: 1/3, inside [0.3, 0.4];
+        # folded, "The" counts too: 2/3, above the maximum.
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.3, "max": 0.4}),
+            '{"summary": "The and cat"}',
+        )
+        self.assertFalse(ok); self.assertEqual(score, 0.0)
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.3, "max": 0.4, "ignore_case": True}),
+            '{"summary": "The and cat"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("stopword ratio 0.667 (2 of 3 words are stopwords), above maximum 0.4", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_tokenization_is_naive_about_punctuation(self):
+        # "the," is not the stopword "the": 0.0, below 0.1.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.1}),
+            '{"summary": "the, cat"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("stopword ratio 0.000 (0 of 2 words are stopwords)", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "items[0].title", "min": 0.1, "max": 0.4}),
+            '{"items": [{"title": "cats dogs birds"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.1}),
+            "{not json",
+        )
+        self.assertFalse(ok); self.assertIn("not valid JSON", detail); self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_stopword_ratio", "path": "$.missing", "min": 0.1}),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok); self.assertIn("missing", detail); self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        for value in ("42", "true", "null", '["hello"]', '{"a": 1}'):
+            with self.subTest(value=value):
+                ok, detail, score = score_case(
+                    _case({"type": "json_path_not_stopword_ratio", "path": "$.v", "min": 0.1}),
+                    '{"v": ' + value + "}",
+                )
+                self.assertFalse(ok); self.assertIn("string", detail); self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_stopword_ratio", "min": 0.1}), '{"summary": "cats dogs birds"}')
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_stopword_ratio", "path": "$.summary"}), '{"summary": "cats dogs birds"}')
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.4, "max": 0.1}), '{"summary": "cats dogs birds"}')
+
+    def test_invalid_bound_raises(self):
+        for bound in ("many", True, -0.1, 1.5, float("inf"), float("nan")):
+            with self.subTest(bound=bound):
+                with self.assertRaises(ValueError):
+                    score_case(_case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": bound}), '{"summary": "cats dogs birds"}')
+
+    def test_non_bool_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.1, "ignore_case": "yes"}), '{"summary": "cats dogs birds"}')
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_stopword_ratio", "path": "$.a..b", "min": 0.1}), '{"a": {}}')
+
+    def test_negates_json_path_stopword_ratio(self):
+        for value, bounds in (
+            ("cats dogs birds", {"min": 0.1, "max": 0.4}),
+            ("the and of the", {"min": 0.1, "max": 0.4}),
+            ("the cat sat on the mat", {"min": 0.4, "max": 0.6}),
+            ("the cat sat on the mat", {"min": 0.5, "max": 0.5}),
+            ("cats dogs birds", {"min": 0.1}),
+            ("the cat sat on the mat", {"max": 0.6}),
+            ("", {"min": 0.1}),
+            ("", {"max": 0.4}),
+            ("   ", {"min": 0}),
+            ("the cat", {"max": 1}),
+            ("The and cat", {"min": 0.3, "max": 0.4}),
+            ("The and cat", {"min": 0.3, "max": 0.4, "ignore_case": True}),
+            ("the, cat", {"min": 0.1}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                output = '{"summary": ' + json.dumps(value) + "}"
+                not_ok, _, not_score = score_case(
+                    _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", **bounds}), output)
+                ok, _, _ = score_case(
+                    _case({"type": "json_path_stopword_ratio", "path": "$.summary", **bounds}), output)
+                self.assertEqual(not_ok, not ok)
+                self.assertEqual(not_score, 1.0 if not_ok else 0.0)
+
+    def test_agrees_with_not_stopword_ratio_on_the_bare_string(self):
+        for value, bounds in (
+            ("cats dogs birds", {"min": 0.1, "max": 0.4}),
+            ("the and of the", {"min": 0.1, "max": 0.4}),
+            ("the cat sat on the mat", {"min": 0.4, "max": 0.6}),
+            ("cats dogs birds", {"min": 0.1}),
+            ("", {"min": 0.1}),
+            ("The and cat", {"min": 0.3, "max": 0.4, "ignore_case": True}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case({"type": "json_path_not_stopword_ratio", "path": "$.summary", **bounds}),
+                    '{"summary": ' + json.dumps(value) + "}")
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_stopword_ratio", **bounds}), value)
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestJsonPathContentWordRatioScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # "the cat sat on the mat" — "cat", "sat", "mat" are content

@@ -116,6 +116,7 @@ EXPECTED_TYPES = [
     "json_path_hapax_ratio",
     "json_path_not_hapax_ratio",
     "json_path_stopword_ratio",
+    "json_path_not_stopword_ratio",
     "json_path_content_word_ratio",
     "json_path_keyword_density",
     "json_path_keyword_order",
@@ -204,7 +205,7 @@ class TestListScorersCli(unittest.TestCase):
     def test_lists_scorers_with_no_suite_and_no_agent(self):
         code, out = self._run(["--list-scorers"])
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (131):", out)
+        self.assertIn("Scorers (132):", out)
         for kind in EXPECTED_TYPES:
             self.assertIn(kind, out)
         self.assertIn('"type": "exact"', out)
@@ -535,6 +536,14 @@ class TestListScorersCli(unittest.TestCase):
             "path falls outside the bounded range",
             out,
         )
+        self.assertIn(
+            '"type": "json_path_not_stopword_ratio"', out
+        )
+        self.assertIn(
+            "the stopword ratio of the string at the JSON "
+            "path falls outside the bounded range",
+            out,
+        )
         self.assertIn('"type": "syllable_count"', out)
         self.assertIn(
             "the output has a bounded number of syllables", out
@@ -728,7 +737,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--agent", "does.not.exist:agent"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (131):", out)
+        self.assertIn("Scorers (132):", out)
 
     def test_list_scorers_never_reads_a_suite(self):
         # A nonexistent suite path must not matter either: listing
@@ -737,7 +746,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--suite", "does/not/exist.json"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (131):", out)
+        self.assertIn("Scorers (132):", out)
 
     def test_suite_still_required_without_list_scorers(self):
         with self.assertRaises(SystemExit) as caught:
