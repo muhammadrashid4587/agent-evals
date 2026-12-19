@@ -68,6 +68,8 @@ Design
       {"type": "json_path_not_count", "path": "$.items", "min": 2, "max": 5}
       {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}
       {"type": "json_path_not_length", "path": "$.message", "min": 5, "max": 50}
+      {"type": "json_path_regex_count", "path": "$.message",
+       "pattern": "\\d+", "min": 2, "max": 3}
       {"type": "json_subset", "expected": {"status": "ok", "total": 42}}
       {"type": "json_not_subset", "expected": {"status": "failed"}}
       {"type": "json_equals", "expected": {"status": "ok", "total": 42}}
@@ -9175,6 +9177,90 @@ def score_json_path_not_contains_regex(
     return True, f"pattern {pattern!r} did not match at {path}", 1.0
 
 
+def score_json_path_regex_count(
+    output: str,
+    path: str,
+    pattern: Any,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when a regex matches a bounded number of times in the
+    string at ``path`` in the output JSON.
+
+    The JSON-path counterpart of ``score_regex_count``: where that
+    scorer counts matches in the whole output, this one counts
+    them in a string at a path — a message that must cite a date
+    at least twice, a summary whose numbered items must number
+    at least three, a status field that must not repeat a code
+    more than once. It delegates to ``regex_count`` on the
+    extracted string, so matches are counted non-overlapping
+    (``re.finditer`` advances past each match, so ``"aa"``
+    matches once in ``"aaa"``, not twice), a pattern with
+    capturing groups still counts matches, not groups, and an
+    empty pattern matches at every position. At least one bound
+    is required, and a missing bound is unbounded on that side,
+    so ``{"min": 2}`` only sets a floor and ``{"max": 1}`` only
+    sets a ceiling. Partial credit mirrors ``regex_count``:
+    below the minimum the score is ``n / min``, above the
+    maximum it falls linearly to 0 at twice the maximum, and a
+    maximum of 0 gives no partial credit above it. The
+    ``pattern`` must be a string, like ``regex_count``, so a
+    suite that passes a number where a pattern belongs is a
+    scorer error instead of silently matching the stringified
+    value, and an invalid regex is a scorer error too; both are
+    checked before the output is parsed, like
+    ``json_path_contains_regex``. The path is the same dotted
+    language ``json_path`` uses (optional ``$`` prefix, ``[n]``
+    array indices), so ``$.message`` and ``items[0].title`` both
+    work. An output that is not valid JSON fails with a score
+    of 0.0, a missing key or index fails the same way, and a
+    value at the path that is not a string — a number, a bool,
+    null, an object — fails too, because only a string has text
+    to search, so a number ``42`` has no matches for ``\\d+``
+    even though its string form would. With ``ignore_case``,
+    the match is case-insensitive (``re.IGNORECASE``), like
+    ``regex_count``; the detail still names the pattern as
+    written in the spec. A missing ``path``, a malformed path,
+    a missing or non-string ``pattern``, an invalid regex, a
+    non-integer or negative bound, ``min`` above ``max``,
+    neither bound given, or a non-boolean ``ignore_case`` is a
+    scorer error. The same string scored the same way agrees
+    with ``regex_count`` on the bare string — that consistency
+    check is pinned in the tests.
+    """
+    if not isinstance(pattern, str):
+        raise ValueError(
+            "json_path_regex_count scorer requires a string "
+            "'pattern', "
+            f"got {type(pattern).__name__}"
+        )
+    flags = re.IGNORECASE if ignore_case else 0
+    try:
+        re.compile(pattern, flags)
+    except re.error as exc:
+        raise ValueError(f"invalid regex {pattern!r}: {exc}") from exc
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    passed, detail, score = score_regex_count(
+        extracted, pattern, minimum, maximum, ignore_case
+    )
+    return passed, f"{detail} at {path}", score
+
+
 def score_json_path_not_starts_with(
     output: str,
     path: str,
@@ -10412,6 +10498,8 @@ SCORER_TYPES = (
      "the string at the JSON path contains a match for the regex"),
     ("json_path_not_contains_regex", {"path": "$.message", "pattern": r"\d+"},
      "the string at the JSON path contains no match for the regex"),
+    ("json_path_regex_count", {"path": "$.message", "pattern": r"\d+", "min": 2, "max": 3},
+     "the regex matches a bounded number of times in the string at the JSON path"),
     ("json_path_not_starts_with", {"path": "$.message", "prefix": "Sorry"},
      "the string at the JSON path does not start with the prefix"),
     ("json_path_not_ends_with", {"path": "$.message", "suffix": "etc."},
@@ -10494,13 +10582,13 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
     ``score_syllable_count``, ``score_regex_all``, ``score_not_regex``,
     ``score_keyword_density``, ``score_type_token_ratio``,
     ``score_hapax_ratio``, ``score_stopword_ratio``,
-    ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_not_starts_with``, ``score_ends_with``, ``score_not_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_not_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
+    ``score_content_word_ratio``, ``score_fuzzy``, ``score_not_fuzzy``, ``score_levenshtein``, ``score_not_levenshtein``, ``score_starts_with``, ``score_not_starts_with``, ``score_ends_with``, ``score_not_ends_with``, ``score_length``, ``score_range``, ``score_json_path_numeric``, ``score_json_path_count``, ``score_json_path_length``, ``score_json_path_not_contains``, ``score_json_path_regex_all``, ``score_json_path_sentence_length_variance``, ``score_json_path_avg_word_length``, ``score_json_path_word_length_variance``, ``score_json_path_readability``, ``score_json_path_syllable_count``, ``score_json_path_type_token_ratio``, ``score_json_path_hapax_ratio``, ``score_json_path_stopword_ratio``, ``score_json_path_content_word_ratio``, ``score_json_path_keyword_density``, ``score_json_path_keyword_order``, ``score_json_path_not_keyword_order``, ``score_json_path_contains_all``, ``score_json_path_regex_count``, ``score_json_path_not_starts_with``, ``score_json_path_not_ends_with``, ``score_json_path_not_fuzzy``, ``score_json_path_not_levenshtein``, and ``score_judge``). ``judges`` is the registry of judge callables
     used by a ``judge`` scorer; None means the built-in registry.
     The string scorers (``contains``, ``contains_all``,
     ``contains_any``, ``keyword_order``, ``not_keyword_order``, ``not_contains``, ``not_contains_all``, ``not_contains_any``, ``count``, ``not_count``, ``starts_with``, ``not_starts_with``,
     ``ends_with``, ``not_ends_with``, ``one_of``, ``not_one_of``) and the ``exact``, ``not_exact``, ``fuzzy``,
     ``not_fuzzy``, ``levenshtein``, ``not_levenshtein``, ``regex``,
-    ``contains_regex``, ``not_contains_regex``, ``regex_count``, ``not_regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_not_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_contains_regex``, ``json_path_not_contains_regex``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, ``not_unique_words``, and
+    ``contains_regex``, ``not_contains_regex``, ``regex_count``, ``not_regex_count``, ``regex_any``, ``regex_all``, ``not_regex``, ``not_regex_all``, ``not_regex_any``, ``json_path_regex``, ``json_path_not_regex``, ``json_path_contains``, ``json_path_not_contains``, ``json_path_regex_any``, ``json_path_regex_all``, ``json_path_not_regex_all``, ``json_path_not_regex_any``, ``json_path_keyword_order``, ``json_path_not_keyword_order``, ``json_path_contains_all``, ``json_path_not_contains_all``, ``json_path_contains_any``, ``json_path_not_contains_any``, ``json_path_contains_regex``, ``json_path_not_contains_regex``, ``json_path_regex_count``, ``json_path_not_starts_with``, ``json_path_not_ends_with``, ``json_path_not_fuzzy``, ``json_path_not_levenshtein``, ``unique_words``, ``not_unique_words``, and
     ``keyword_density``, ``not_keyword_density``, ``type_token_ratio``,
     ``not_type_token_ratio``, ``hapax_ratio``, ``not_hapax_ratio``, and
     ``stopword_ratio``, ``not_stopword_ratio``, ``content_word_ratio``, and
@@ -12346,6 +12434,36 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             output,
             str(spec["path"]),
             spec["pattern"],
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_regex_count":
+        if "path" not in spec:
+            raise ValueError(
+                "json_path_regex_count scorer requires a 'path'"
+            )
+        if "pattern" not in spec:
+            raise ValueError(
+                "json_path_regex_count scorer requires a 'pattern'"
+            )
+        minimum = _as_length_bound(spec, "min", kind)
+        maximum = _as_length_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "json_path_regex_count scorer requires at least "
+                "one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "json_path_regex_count scorer requires "
+                "'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_json_path_regex_count(
+            output,
+            str(spec["path"]),
+            spec["pattern"],
+            minimum,
+            maximum,
             _as_bool_option(spec, "ignore_case", kind),
         )
     if kind == "json_path_not_starts_with":
