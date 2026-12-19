@@ -151,6 +151,7 @@ EXPECTED_TYPES = [
     "starts_with_any",
     "ends_with",
     "not_ends_with",
+    "ends_with_any",
     "one_of",
     "not_one_of",
     "length",
@@ -215,7 +216,7 @@ class TestListScorersCli(unittest.TestCase):
     def test_lists_scorers_with_no_suite_and_no_agent(self):
         code, out = self._run(["--list-scorers"])
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (142):", out)
+        self.assertIn("Scorers (143):", out)
         for kind in EXPECTED_TYPES:
             self.assertIn(kind, out)
         self.assertIn('"type": "exact"', out)
@@ -769,6 +770,11 @@ class TestListScorersCli(unittest.TestCase):
             "the output does not end with the suffix",
             out,
         )
+        self.assertIn('"type": "ends_with_any"', out)
+        self.assertIn(
+            "the output ends with at least one listed suffix",
+            out,
+        )
         self.assertIn('"type": "not_one_of"', out)
         self.assertIn(
             "the output equals none of the listed values",
@@ -812,7 +818,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--agent", "does.not.exist:agent"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (142):", out)
+        self.assertIn("Scorers (143):", out)
 
     def test_list_scorers_never_reads_a_suite(self):
         # A nonexistent suite path must not matter either: listing
@@ -821,7 +827,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--suite", "does/not/exist.json"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (142):", out)
+        self.assertIn("Scorers (143):", out)
 
     def test_suite_still_required_without_list_scorers(self):
         with self.assertRaises(SystemExit) as caught:

@@ -34106,6 +34106,241 @@ class TestNotEndsWithScorer(unittest.TestCase):
                 self.assertAlmostEqual(bare_score, path_score)
 
 
+class TestEndsWithAnyScorer(unittest.TestCase):
+    def test_first_suffix_match_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "ends_with_any",
+                    "suffixes": ["is 42", "Thank you"],
+                }
+            ),
+            "The answer is 42",
+        )
+        self.assertTrue(ok)
+        self.assertIn("ends with", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_later_suffix_match_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "ends_with_any",
+                    "suffixes": ["is 42", "Thank you"],
+                }
+            ),
+            "That is all. Thank you",
+        )
+        self.assertTrue(ok)
+        self.assertIn("'Thank you'", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_full_equality_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "ends_with_any", "suffixes": ["yes", "no"]}
+            ),
+            "no",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_no_match_fails_with_best_partial_credit(self):
+        # "goodbye world" matches 6 of 11 characters of
+        # "hello world" from the end and none of "xyz", so
+        # the best suffix match fraction is 6/11.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "ends_with_any",
+                    "suffixes": ["hello world", "xyz"],
+                }
+            ),
+            "goodbye world",
+        )
+        self.assertFalse(ok)
+        self.assertIn("'hello world'", detail)
+        self.assertIn("'xyz'", detail)
+        self.assertAlmostEqual(score, 6 / 11)
+
+    def test_best_suffix_wins_not_first(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "ends_with_any",
+                    "suffixes": ["xyzabc", "hello world"],
+                }
+            ),
+            "goodbye world",
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 6 / 11)
+
+    def test_no_common_suffix_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "ends_with_any", "suffixes": ["hello", "hi"]}
+            ),
+            "goodbye",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_list_fails(self):
+        # No listed suffix can match, like contains_any.
+        ok, detail, score = score_case(
+            _case({"type": "ends_with_any", "suffixes": []}),
+            "anything at all",
+        )
+        self.assertFalse(ok)
+        self.assertIn("no suffixes", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_suffix_passes_vacuously(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "ends_with_any", "suffixes": ["hello", ""]}
+            ),
+            "anything at all",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_whitespace_only_suffix_passes_vacuously(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "ends_with_any", "suffixes": ["hello", "   "]}
+            ),
+            "anything at all",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_suffixes_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "ends_with_any"}), "hello")
+
+    def test_non_list_suffixes_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "ends_with_any", "suffixes": "hello"}
+                ),
+                "hello",
+            )
+
+    def test_non_string_suffix_entry_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "ends_with_any", "suffixes": ["42", 42]}
+                ),
+                "the answer is 42",
+            )
+
+    def test_surrounding_whitespace_ignored(self):
+        ok, _, _ = score_case(
+            _case(
+                {"type": "ends_with_any", "suffixes": ["world", "there"]}
+            ),
+            "  hello world\n",
+        )
+        self.assertTrue(ok)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "ends_with_any",
+                    "suffixes": ["world", "there"],
+                    "ignore_case": True,
+                }
+            ),
+            "hello THERE",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_case_matters_without_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "ends_with_any", "suffixes": ["world", "there"]}
+            ),
+            "hello THERE",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "ends_with_any",
+                        "suffixes": ["hello"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                "hello",
+            )
+
+    def test_agrees_with_ends_with_on_single_suffix(self):
+        # Verdict and partial-credit score match ends_with.
+        for value, suffix in (
+            ("The answer is 42", "is 42"),
+            ("goodbye world", "hello world"),
+            ("goodbye", "hello"),
+            ("anything at all", ""),
+            ("hello", "hello"),
+        ):
+            with self.subTest(value=value, suffix=suffix):
+                any_ok, _, any_score = score_case(
+                    _case(
+                        {
+                            "type": "ends_with_any",
+                            "suffixes": [suffix],
+                        }
+                    ),
+                    value,
+                )
+                ends_ok, _, ends_score = score_case(
+                    _case({"type": "ends_with", "suffix": suffix}),
+                    value,
+                )
+                self.assertEqual(any_ok, ends_ok)
+                self.assertAlmostEqual(any_score, ends_score)
+
+    def test_one_of_style_closings(self):
+        # Whole output equal to a listed suffix agrees with
+        # one_of; merely closing with one passes here and
+        # fails one_of.
+        suffixes = ["yes", "no"]
+        for value in ("yes", "no", "maybe"):
+            with self.subTest(value=value):
+                any_ok, _, _ = score_case(
+                    _case(
+                        {"type": "ends_with_any", "suffixes": suffixes}
+                    ),
+                    value,
+                )
+                one_ok, _, _ = score_case(
+                    _case({"type": "one_of", "values": suffixes}),
+                    value,
+                )
+                self.assertEqual(any_ok, one_ok)
+        any_ok, _, any_score = score_case(
+            _case({"type": "ends_with_any", "suffixes": suffixes}),
+            "well, yes",
+        )
+        one_ok, _, _ = score_case(
+            _case({"type": "one_of", "values": suffixes}),
+            "well, yes",
+        )
+        self.assertTrue(any_ok)
+        self.assertEqual(any_score, 1.0)
+        self.assertFalse(one_ok)
+
+
 class TestOneOfScorer(unittest.TestCase):
     def test_allowed_value_passes(self):
         ok, detail, score = score_case(
