@@ -22868,6 +22868,231 @@ class TestJsonPathTypeTokenRatioScorer(unittest.TestCase):
                 self.assertAlmostEqual(path_score, bare_score)
 
 
+class TestJsonPathNotTypeTokenRatioScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # "same same same" — 1 distinct of 3 words: 0.333, below
+        # the 0.5 minimum.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.5, "max": 0.9}),
+            '{"summary": "same same same"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("type-token ratio 0.333 (1 of 3 words), below minimum 0.5", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # "one two three" — every word different: 1.0, above the
+        # 0.9 maximum.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.5, "max": 0.9}),
+            '{"summary": "one two three"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("type-token ratio 1.000 (3 of 3 words), above maximum 0.9", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails_all_or_nothing(self):
+        # "one two three one" — 0.75 is inside [0.5, 0.9], the
+        # band json_path_type_token_ratio passes; no partial
+        # credit.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.5, "max": 0.9}),
+            '{"summary": "one two three one"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("type-token ratio 0.750 (3 of 4 words) within [min 0.5, max 0.9]", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        # The band is inclusive: exactly 0.75 is inside
+        # [0.75, 0.75].
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.75, "max": 0.75}),
+            '{"summary": "one two three one"}',
+        )
+        self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_min_only_passes_below_and_fails_at_or_above(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.8}),
+            '{"summary": "one two three one"}',
+        )
+        self.assertTrue(ok); self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.5}),
+            '{"summary": "one two three one"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [min 0.5, no maximum]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only_passes_above_and_fails_at_or_below(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "max": 0.9}),
+            '{"summary": "one two three"}',
+        )
+        self.assertTrue(ok); self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "max": 0.9}),
+            '{"summary": "one two three one"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [no minimum, max 0.9]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_and_max_one_always_fail(self):
+        # No ratio falls below zero or above one, so a 0 minimum
+        # or a 1 maximum alone can never pass, empty value or
+        # not.
+        for value in ("", "one two three"):
+            for bounds in ({"min": 0}, {"max": 1}):
+                with self.subTest(value=value, bounds=bounds):
+                    ok, _, score = score_case(
+                        _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", **bounds}),
+                        '{"summary": ' + json.dumps(value) + "}",
+                    )
+                    self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_no_words_passes_only_when_zero_outside_band(self):
+        for value in ("", "   "):
+            with self.subTest(value=value):
+                ok, detail, score = score_case(
+                    _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.5}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertTrue(ok)
+                self.assertIn("type-token ratio 0.000 (0 of 0 words), below minimum 0.5", detail)
+                self.assertEqual(score, 1.0)
+                ok, _, score = score_case(
+                    _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "max": 0.9}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertFalse(ok); self.assertEqual(score, 0.0)
+                ok, _, score = score_case(
+                    _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0, "max": 0}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_ignore_case_folds_before_deduping(self):
+        # Without ignore_case, "The" and "the" are two words:
+        # 2/3, inside [0.6, 0.7]; folded, they are one word used
+        # three times: 1/3, below the minimum.
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.6, "max": 0.7}),
+            '{"summary": "The the the"}',
+        )
+        self.assertFalse(ok); self.assertEqual(score, 0.0)
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.6, "max": 0.7, "ignore_case": True}),
+            '{"summary": "The the the"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("type-token ratio 0.333 (1 of 3 words), below minimum 0.6", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "items[0].title", "min": 0.5, "max": 0.9}),
+            '{"items": [{"title": "same same same"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.5}),
+            "{not json",
+        )
+        self.assertFalse(ok); self.assertIn("not valid JSON", detail); self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_type_token_ratio", "path": "$.missing", "min": 0.5}),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok); self.assertIn("missing", detail); self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        for value in ("42", "true", "null", '["hello"]', '{"a": 1}'):
+            with self.subTest(value=value):
+                ok, detail, score = score_case(
+                    _case({"type": "json_path_not_type_token_ratio", "path": "$.v", "min": 0.5}),
+                    '{"v": ' + value + "}",
+                )
+                self.assertFalse(ok); self.assertIn("string", detail); self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_type_token_ratio", "min": 0.5}), '{"summary": "one two three"}')
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_type_token_ratio", "path": "$.summary"}), '{"summary": "one two three"}')
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.9, "max": 0.5}), '{"summary": "one two three"}')
+
+    def test_invalid_bound_raises(self):
+        for bound in ("many", True, -0.1, 1.5, float("inf"), float("nan")):
+            with self.subTest(bound=bound):
+                with self.assertRaises(ValueError):
+                    score_case(_case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": bound}), '{"summary": "one two three"}')
+
+    def test_non_bool_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_type_token_ratio", "path": "$.summary", "min": 0.5, "ignore_case": "yes"}), '{"summary": "one two three"}')
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_type_token_ratio", "path": "$.a..b", "min": 0.5}), '{"a": {}}')
+
+    def test_negates_json_path_type_token_ratio(self):
+        for value, bounds in (
+            ("same same same", {"min": 0.5, "max": 0.9}),
+            ("one two three", {"min": 0.5, "max": 0.9}),
+            ("one two three one", {"min": 0.5, "max": 0.9}),
+            ("one two three one", {"min": 0.75, "max": 0.75}),
+            ("one two three one", {"min": 0.8}),
+            ("one two three one", {"max": 0.9}),
+            ("", {"min": 0.5}),
+            ("", {"max": 0.9}),
+            ("   ", {"min": 0}),
+            ("one two three", {"max": 1}),
+            ("The the the", {"min": 0.6, "max": 0.7}),
+            ("The the the", {"min": 0.6, "max": 0.7, "ignore_case": True}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                output = '{"summary": ' + json.dumps(value) + "}"
+                not_ok, _, not_score = score_case(
+                    _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", **bounds}), output)
+                ok, _, _ = score_case(
+                    _case({"type": "json_path_type_token_ratio", "path": "$.summary", **bounds}), output)
+                self.assertEqual(not_ok, not ok)
+                self.assertEqual(not_score, 1.0 if not_ok else 0.0)
+
+    def test_agrees_with_not_type_token_ratio_on_the_bare_string(self):
+        for value, bounds in (
+            ("same same same", {"min": 0.5, "max": 0.9}),
+            ("one two three", {"min": 0.5, "max": 0.9}),
+            ("one two three one", {"min": 0.5, "max": 0.9}),
+            ("one two three one", {"min": 0.8}),
+            ("", {"min": 0.5}),
+            ("The the the", {"min": 0.6, "max": 0.7, "ignore_case": True}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case({"type": "json_path_not_type_token_ratio", "path": "$.summary", **bounds}),
+                    '{"summary": ' + json.dumps(value) + "}")
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_type_token_ratio", **bounds}), value)
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestJsonPathHapaxRatioScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # "one two three one" — 2 words used once of 4: 0.5.
