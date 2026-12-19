@@ -16929,6 +16929,394 @@ class TestJsonPathEndsWithScorer(unittest.TestCase):
                 self.assertEqual(path_score, equals_score)
 
 
+class TestJsonPathEndsWithAnyScorer(unittest.TestCase):
+    def test_first_suffix_match_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["is 42", "Thank you"],
+                }
+            ),
+            '{"message": "The answer is 42"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("ends with", detail)
+        self.assertIn("$.message", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_later_suffix_match_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["is 42", "Thank you"],
+                }
+            ),
+            '{"message": "That is all. Thank you"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("'Thank you'", detail)
+        self.assertIn("$.message", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_full_equality_passes(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["yes", "no"],
+                }
+            ),
+            '{"message": "no"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_no_match_fails_with_best_partial_credit(self):
+        # "hello there" matches 6 of 13 characters of
+        # "goodbye there" from the end and none of "xyz", so
+        # the best suffix match fraction is 6/13.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["goodbye there", "xyz"],
+                }
+            ),
+            '{"message": "hello there"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("'goodbye there'", detail)
+        self.assertIn("'xyz'", detail)
+        self.assertIn("$.message", detail)
+        self.assertAlmostEqual(score, 6 / 13)
+
+    def test_best_suffix_wins_not_first(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["xyzabc", "goodbye there"],
+                }
+            ),
+            '{"message": "hello there"}',
+        )
+        self.assertFalse(ok)
+        self.assertAlmostEqual(score, 6 / 13)
+
+    def test_no_common_suffix_scores_zero(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["goodbye", "hi"],
+                }
+            ),
+            '{"message": "hello"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_list_fails(self):
+        # No listed suffix can match, like ends_with_any.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": [],
+                }
+            ),
+            '{"message": "anything at all"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("no suffixes", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_suffix_passes_vacuously(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["hello", ""],
+                }
+            ),
+            '{"message": "anything at all"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_whitespace_only_suffix_passes_vacuously(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["hello", "   "],
+                }
+            ),
+            '{"message": "anything at all"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_surrounding_whitespace_ignored(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["world", "there"],
+                }
+            ),
+            '{"message": "  hello world\\n"}',
+        )
+        self.assertTrue(ok)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "items[0].name",
+                    "suffixes": ["-1234", "-9999"],
+                }
+            ),
+            '{"items": [{"name": "USR-1234"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["goodbye", "bye"],
+                    "ignore_case": True,
+                }
+            ),
+            '{"message": "say BYE"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_case_matters_without_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["goodbye", "bye"],
+                }
+            ),
+            '{"message": "say BYE"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_ends_with_any",
+                        "path": "$.message",
+                        "suffixes": ["hello"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.message",
+                    "suffixes": ["hello", "hi"],
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.missing",
+                    "suffixes": ["hello", "hi"],
+                }
+            ),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        # A number 42 does not end with "2": only a string
+        # has text to match.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_ends_with_any",
+                    "path": "$.v",
+                    "suffixes": ["2", "42"],
+                }
+            ),
+            '{"v": 42}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("string", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_ends_with_any",
+                        "suffixes": ["hello"],
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_missing_suffixes_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_ends_with_any",
+                        "path": "$.message",
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_non_list_suffixes_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_ends_with_any",
+                        "path": "$.message",
+                        "suffixes": "hello",
+                    }
+                ),
+                '{"message": "hello"}',
+            )
+
+    def test_non_string_suffix_entry_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_ends_with_any",
+                        "path": "$.message",
+                        "suffixes": ["42", 42],
+                    }
+                ),
+                '{"message": "the answer is 42"}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_ends_with_any",
+                        "path": "$.a..b",
+                        "suffixes": ["hello"],
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_agrees_with_ends_with_any_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # ends_with_any on the bare string — pass, fail,
+        # and partial-credit score.
+        for value, suffixes in (
+            ("The answer is 42", ["is 42", "Thank you"]),
+            ("That is all. Thank you", ["is 42", "Thank you"]),
+            ("hello there", ["goodbye there", "xyz"]),
+            ("hello", ["goodbye", "hi"]),
+            ("anything at all", []),
+            ("anything at all", ["hello", ""]),
+        ):
+            with self.subTest(value=value, suffixes=suffixes):
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_ends_with_any",
+                            "path": "$.message",
+                            "suffixes": suffixes,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case(
+                        {
+                            "type": "ends_with_any",
+                            "suffixes": suffixes,
+                        }
+                    ),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+    def test_agrees_with_json_path_ends_with_on_single_suffix(self):
+        # Verdict and partial-credit score match
+        # json_path_ends_with.
+        for value, suffix in (
+            ("The answer is 42", "is 42"),
+            ("hello there", "goodbye there"),
+            ("hello", "goodbye"),
+            ("anything at all", ""),
+            ("hello", "hello"),
+        ):
+            with self.subTest(value=value, suffix=suffix):
+                any_ok, _, any_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_ends_with_any",
+                            "path": "$.message",
+                            "suffixes": [suffix],
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                ends_ok, _, ends_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_ends_with",
+                            "path": "$.message",
+                            "suffix": suffix,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                self.assertEqual(any_ok, ends_ok)
+                self.assertAlmostEqual(any_score, ends_score)
+
+
 class TestJsonPathFuzzyScorer(unittest.TestCase):
     def test_exact_match_passes(self):
         ok, detail, score = score_case(
