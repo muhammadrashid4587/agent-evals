@@ -8430,6 +8430,115 @@ def score_json_path_keyword_density(
     return passed, f"{detail} at {path}", score
 
 
+def score_json_path_not_keyword_density(
+    output: str,
+    path: str,
+    keywords: list,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+    ignore_case: bool = False,
+) -> tuple:
+    """Pass when the string at ``path`` in the output JSON has a
+    keyword density outside ``[min, max]``.
+
+    The outside-the-bounds counterpart of
+    ``score_json_path_keyword_density``: where that scorer
+    checks that a string at a path names its terms often
+    enough without stuffing them, this one checks that it
+    does not settle into that range — a summary that must
+    either barely name a term or lean on it heavily rather
+    than sit at a middling density, a reply that must fall
+    under or over a keyword-density band rather than inside
+    it. Density is measured the same way
+    ``json_path_keyword_density`` measures it, like
+    ``keyword_density``: keyword occurrences divided by
+    total words, where words are the whitespace-separated
+    tokens of the stripped value and an occurrence is a
+    token that equals one of the ``keywords`` exactly, so
+    ``"step,"`` is not ``"step"`` and ``"stepping"`` is not
+    ``"step"`` — the tokenization is deliberately naive, it
+    knows nothing about punctuation. The ``keywords`` list
+    must be present, non-empty, and hold only single
+    whitespace-free words, the same requirement
+    ``json_path_keyword_density`` makes: an empty list would
+    make every density 0, and a keyword with a space in it
+    could never match a whitespace-split word. Without
+    ``ignore_case`` a capitalised ``"Step"`` does not match
+    ``"step"``; with ``ignore_case`` keywords and words are
+    case-folded before comparing, so it does, like
+    ``json_path_keyword_density``; the detail still names
+    the density, not the folded words. The path is the same
+    dotted language ``json_path`` uses (optional ``$``
+    prefix, ``[n]`` array indices), so ``$.summary`` and
+    ``items[0].title`` both work. At least one bound is
+    required, and a missing bound is unbounded on that side,
+    so ``{"min": 0.02}`` passes only below that density and
+    ``{"max": 0.10}`` passes only above it; bounds must lie
+    in [0, 1] because a density is a fraction of the value's
+    words. A ``min`` of 0 with no ``max``, or a ``max`` of
+    1 with no ``min``, always fails, because
+    ``json_path_keyword_density`` passes it for every string
+    value: no density can fall below zero or above one. A
+    value with no words has a density of 0 for this check,
+    so it passes only when that falls below a positive
+    ``min``, negating ``json_path_keyword_density`` there
+    too. An output that is not valid JSON fails with a score
+    of 0.0 rather than passing, a missing key or index fails
+    the same way, and a value at the path that is not a
+    string — a number, a bool, null, an object — fails too,
+    because only a string has words to measure, so a number
+    ``42`` has no keyword density even though its string
+    form would be one word; on those inputs this is not a
+    bare negation of ``json_path_keyword_density``, which
+    also fails them. The score is all-or-nothing,
+    complementing ``json_path_keyword_density`` on a string
+    value: 1.0 when the density falls outside the band, 0.0
+    when it falls inside, where
+    ``json_path_keyword_density`` gives partial credit on
+    the approach to the band. A missing ``path``, a malformed
+    path, a missing or empty ``keywords`` list, a non-string
+    or multi-word keyword, a non-numeric, non-finite, or
+    boolean bound, a bound outside [0, 1], ``min`` above
+    ``max``, neither bound given, or a non-boolean
+    ``ignore_case`` is a scorer error. On a string value the
+    pass verdict negates ``json_path_keyword_density`` on
+    the same path, keywords, and bounds, and the same string
+    scored the same way agrees with ``not_keyword_density``
+    on the bare string — both consistency checks are pinned
+    in the tests.
+    """
+    if minimum is None and maximum is None:
+        raise ValueError(
+            "json_path_not_keyword_density scorer requires at "
+            "least one of 'min' or 'max'"
+        )
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError(
+            "json_path_not_keyword_density scorer requires "
+            "'min' <= 'max', "
+            f"got {minimum} > {maximum}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, str):
+        return (
+            False,
+            f"expected {path} to be a string, "
+            f"got {type(extracted).__name__}",
+            0.0,
+        )
+    passed, detail, score = score_not_keyword_density(
+        extracted, keywords, minimum, maximum, ignore_case
+    )
+    return passed, f"{detail} at {path}", score
+
+
 def score_json_path_keyword_order(
     output: str,
     path: str,
@@ -10062,6 +10171,8 @@ SCORER_TYPES = (
      "the content word ratio of the string at the JSON path falls outside the bounded range"),
     ("json_path_keyword_density", {"path": "$.summary", "keywords": ["step", "verify"], "min": 0.02, "max": 0.10},
      "the keyword density of the string at the JSON path falls in a bounded range"),
+    ("json_path_not_keyword_density", {"path": "$.summary", "keywords": ["step", "verify"], "min": 0.02, "max": 0.10},
+     "the keyword density of the string at the JSON path falls outside the bounded range"),
     ("json_path_keyword_order", {"path": "$.summary", "keywords": ["step", "verify", "done"]},
      "the string at the JSON path contains the keywords in the given order"),
     ("json_path_not_keyword_order", {"path": "$.summary", "keywords": ["step", "verify", "done"]},
@@ -11848,6 +11959,33 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 f"got {minimum} > {maximum}"
             )
         return score_json_path_keyword_density(
+            output,
+            str(spec["path"]),
+            keywords,
+            minimum,
+            maximum,
+            _as_bool_option(spec, "ignore_case", kind),
+        )
+    if kind == "json_path_not_keyword_density":
+        if "path" not in spec:
+            raise ValueError(
+                "json_path_not_keyword_density scorer requires a 'path'"
+            )
+        keywords = _as_keyword_list(spec, kind)
+        minimum = _as_density_bound(spec, "min", kind)
+        maximum = _as_density_bound(spec, "max", kind)
+        if minimum is None and maximum is None:
+            raise ValueError(
+                "json_path_not_keyword_density scorer requires at "
+                "least one of 'min' or 'max'"
+            )
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(
+                "json_path_not_keyword_density scorer requires "
+                "'min' <= 'max', "
+                f"got {minimum} > {maximum}"
+            )
+        return score_json_path_not_keyword_density(
             output,
             str(spec["path"]),
             keywords,
