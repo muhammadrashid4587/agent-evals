@@ -34653,6 +34653,255 @@ class TestStartsWithAnyScorer(unittest.TestCase):
         self.assertFalse(one_ok)
 
 
+class TestNotStartsWithAnyScorer(unittest.TestCase):
+    def test_no_listed_prefix_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_starts_with_any",
+                    "prefixes": ["Sorry", "As an AI"],
+                }
+            ),
+            "The answer is 42",
+        )
+        self.assertTrue(ok)
+        self.assertIn("does not start with any of", detail)
+        self.assertIn("'Sorry'", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_first_prefix_match_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_starts_with_any",
+                    "prefixes": ["Sorry", "As an AI"],
+                }
+            ),
+            "Sorry, I cannot help",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not to start with any of", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_later_prefix_match_fails(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_starts_with_any",
+                    "prefixes": ["Sorry", "As an AI"],
+                }
+            ),
+            "As an AI language model",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_full_equality_fails(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_starts_with_any", "prefixes": ["yes", "no"]}
+            ),
+            "no",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_near_miss_passes_with_complement_score(self):
+        # "hello there" matches 6 of 11 characters of
+        # "hello world" and none of "goodbye", so the best
+        # match fraction is 6/11 and the score is 5/11.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_starts_with_any",
+                    "prefixes": ["hello world", "goodbye"],
+                }
+            ),
+            "hello there",
+        )
+        self.assertTrue(ok)
+        self.assertIn("'hello world'", detail)
+        self.assertAlmostEqual(score, 5 / 11)
+
+    def test_best_prefix_wins_not_first(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_starts_with_any",
+                    "prefixes": ["xyzabc", "hello world"],
+                }
+            ),
+            "hello there",
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 5 / 11)
+
+    def test_empty_list_passes(self):
+        # It forbids nothing, like not_contains_any.
+        ok, detail, score = score_case(
+            _case({"type": "not_starts_with_any", "prefixes": []}),
+            "anything at all",
+        )
+        self.assertTrue(ok)
+        self.assertIn("no prefixes", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_empty_prefix_fails(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_starts_with_any", "prefixes": ["hello", ""]}
+            ),
+            "anything at all",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_whitespace_only_prefix_fails(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_starts_with_any",
+                    "prefixes": ["hello", "   "],
+                }
+            ),
+            "anything at all",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_prefixes_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_starts_with_any"}), "hello")
+
+    def test_non_list_prefixes_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_starts_with_any", "prefixes": "hello"}
+                ),
+                "hello",
+            )
+
+    def test_non_string_prefix_entry_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_starts_with_any", "prefixes": ["42", 42]}
+                ),
+                "42 is the answer",
+            )
+
+    def test_surrounding_whitespace_ignored(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_starts_with_any",
+                    "prefixes": ["hello", "hi"],
+                }
+            ),
+            "  hi there\n",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_starts_with_any",
+                    "prefixes": ["hello", "hi"],
+                    "ignore_case": True,
+                }
+            ),
+            "HI there",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_case_matters_without_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_starts_with_any",
+                    "prefixes": ["hello", "hi"],
+                }
+            ),
+            "HI there",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_starts_with_any",
+                        "prefixes": ["hello"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                "hello",
+            )
+
+    def test_negates_starts_with_any(self):
+        # Verdict negates starts_with_any and the score
+        # complements it, empty list included.
+        for value, prefixes in (
+            ("The answer is 42", ["The answer is", "Answer:"]),
+            ("hello there", ["hello world", "goodbye"]),
+            ("goodbye", ["hello", "hi"]),
+            ("anything at all", []),
+            ("anything at all", ["hello", ""]),
+            ("hello", ["hello", "hi"]),
+        ):
+            with self.subTest(value=value, prefixes=prefixes):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "not_starts_with_any",
+                            "prefixes": prefixes,
+                        }
+                    ),
+                    value,
+                )
+                any_ok, _, any_score = score_case(
+                    _case(
+                        {"type": "starts_with_any", "prefixes": prefixes}
+                    ),
+                    value,
+                )
+                self.assertEqual(not_ok, not any_ok)
+                self.assertAlmostEqual(not_score, 1.0 - any_score)
+
+    def test_agrees_with_not_starts_with_on_single_prefix(self):
+        for value, prefix in (
+            ("Sorry, no", "Sorry"),
+            ("hello there", "hello world"),
+            ("goodbye", "hello"),
+            ("anything at all", ""),
+            ("hello", "hello"),
+        ):
+            with self.subTest(value=value, prefix=prefix):
+                any_ok, _, any_score = score_case(
+                    _case(
+                        {
+                            "type": "not_starts_with_any",
+                            "prefixes": [prefix],
+                        }
+                    ),
+                    value,
+                )
+                single_ok, _, single_score = score_case(
+                    _case(
+                        {"type": "not_starts_with", "prefix": prefix}
+                    ),
+                    value,
+                )
+                self.assertEqual(any_ok, single_ok)
+                self.assertAlmostEqual(any_score, single_score)
+
+
 class TestEndsWithScorer(unittest.TestCase):
     def test_suffix_match(self):
         ok, detail, score = score_case(
