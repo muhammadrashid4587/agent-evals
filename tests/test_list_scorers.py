@@ -91,6 +91,7 @@ EXPECTED_TYPES = [
     "json_path_one_of",
     "json_path_not_one_of",
     "json_path_starts_with",
+    "json_path_starts_with_any",
     "json_path_ends_with",
     "json_path_fuzzy",
     "json_path_levenshtein",
@@ -216,7 +217,7 @@ class TestListScorersCli(unittest.TestCase):
     def test_lists_scorers_with_no_suite_and_no_agent(self):
         code, out = self._run(["--list-scorers"])
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (143):", out)
+        self.assertIn("Scorers (144):", out)
         for kind in EXPECTED_TYPES:
             self.assertIn(kind, out)
         self.assertIn('"type": "exact"', out)
@@ -415,6 +416,12 @@ class TestListScorersCli(unittest.TestCase):
         self.assertIn('"type": "json_path_starts_with"', out)
         self.assertIn(
             "the string at the JSON path starts with the prefix",
+            out,
+        )
+        self.assertIn('"type": "json_path_starts_with_any"', out)
+        self.assertIn(
+            "the string at the JSON path starts with at least "
+            "one listed prefix",
             out,
         )
         self.assertIn('"type": "json_path_ends_with"', out)
@@ -818,7 +825,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--agent", "does.not.exist:agent"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (143):", out)
+        self.assertIn("Scorers (144):", out)
 
     def test_list_scorers_never_reads_a_suite(self):
         # A nonexistent suite path must not matter either: listing
@@ -827,7 +834,7 @@ class TestListScorersCli(unittest.TestCase):
             ["--list-scorers", "--suite", "does/not/exist.json"]
         )
         self.assertEqual(code, 0)
-        self.assertIn("Scorers (143):", out)
+        self.assertIn("Scorers (144):", out)
 
     def test_suite_still_required_without_list_scorers(self):
         with self.assertRaises(SystemExit) as caught:
