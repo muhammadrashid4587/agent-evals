@@ -197,6 +197,7 @@ detail; the run continues with the remaining cases.
 | `json_path_readability` | `{"path": "$.summary", "min": 60, "max": 90}` | the Flesch reading ease of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_not_readability` | `{"path": "$.summary", "min": 60, "max": 90}` | the Flesch reading ease of the string at the JSON path falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; invalid JSON, a missing path, or a non-string value fails) |
 | `json_path_syllable_count` | `{"path": "$.summary", "min": 5, "max": 20}` | the string at the JSON path has a bounded number of syllables (at least one of `min`/`max` required) |
+| `json_path_not_syllable_count` | `{"path": "$.summary", "min": 5, "max": 20}` | the string at the JSON path has a number of syllables outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; invalid JSON, a missing path, or a non-string value fails) |
 | `json_path_type_token_ratio` | `{"path": "$.summary", "min": 0.5, "max": 0.9}` | the type-token ratio of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `json_path_hapax_ratio` | `{"path": "$.summary", "min": 0.5, "max": 0.9}` | the hapax ratio of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `json_path_stopword_ratio` | `{"path": "$.summary", "min": 0.1, "max": 0.4}` | the stopword ratio of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
@@ -240,7 +241,7 @@ description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (128):
+# Scorers (129):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -298,6 +299,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_readability               {"type": "json_path_readability", "path": "$.summary", "min": 60, "max": 90}  the Flesch reading ease of the string at the JSON path falls in a bounded range
 #   json_path_not_readability           {"type": "json_path_not_readability", "path": "$.summary", "min": 60, "max": 90}  the Flesch reading ease of the string at the JSON path falls outside the bounded range
 #   json_path_syllable_count            {"type": "json_path_syllable_count", "path": "$.summary", "min": 5, "max": 20}  the string at the JSON path has a bounded number of syllables
+#   json_path_not_syllable_count        {"type": "json_path_not_syllable_count", "path": "$.summary", "min": 5, "max": 20}  the string at the JSON path has a number of syllables outside the bounded range
 #   json_path_type_token_ratio          {"type": "json_path_type_token_ratio", "path": "$.summary", "min": 0.5, "max": 0.9}  the type-token ratio of the string at the JSON path falls in a bounded range
 #   json_path_hapax_ratio               {"type": "json_path_hapax_ratio", "path": "$.summary", "min": 0.5, "max": 0.9}  the hapax ratio of the string at the JSON path falls in a bounded range
 #   json_path_stopword_ratio            {"type": "json_path_stopword_ratio", "path": "$.summary", "min": 0.1, "max": 0.4}  the stopword ratio of the string at the JSON path falls in a bounded range
@@ -1832,6 +1834,54 @@ non-integer or negative bound, `min` above `max`, neither bound
 given, or a malformed path is a scorer error. The same string
 scored the same way agrees with `syllable_count` on the bare
 string — that consistency check is pinned in the tests.
+
+The `json_path_not_syllable_count` scorer is the
+outside-the-bounds counterpart of `json_path_syllable_count`:
+where that scorer checks that a string at a path has a bounded
+syllable count, this one checks that it does not — a summary
+that must come in either terse or thorough in spoken length
+rather than mid-length, a reply that must not settle into a set
+syllable-count band, an answer that must fall under or over a
+syllable range rather than inside it. Syllables are counted
+the same way `json_path_syllable_count` counts them, with the
+same naive heuristic `syllable_count` uses: a syllable is a run
+of vowel letters, a silent trailing `e` does not count unless
+it is the word's only vowel, and a trailing `le` after a
+consonant is its own syllable, so `"cake"` is one syllable,
+`"table"` is two, and `"beautiful"` is three, and a token with
+no letters at all (`"42"`) has no syllables. It passes when
+the count falls outside `[min, max]` — below `min` or above
+`max`; at least one bound is required, and a missing bound is
+unbounded on that side, so `{"min": 5}` passes only below five
+syllables and `{"max": 20}` passes only above twenty, and
+bounds are non-negative integers because a syllable count is a
+whole number. A `min` of 0 always fails, because
+`json_path_syllable_count` passes it for every string value:
+no syllable count can fall below zero. A value with no words
+has no syllables, so it passes exactly when 0 falls outside
+the band, negating `json_path_syllable_count` there too. It
+uses the same path language, so `$.summary` and
+`items[0].title` both work, and the same failure modes: an
+output that is not valid JSON fails with a score of 0.0 rather
+than passing, a missing key or index fails the same way, and a
+value at the path that is not a string — a number, a bool,
+null, an object — fails too, because only a string has
+syllables to count, so a number `42` has no syllable count
+even though its string form would be one word; on those inputs
+this is not a bare negation of `json_path_syllable_count`,
+which also fails them. The score is all-or-nothing,
+complementing `json_path_syllable_count` on a string value:
+1.0 when the count falls outside the band, 0.0 when it falls
+inside, where `json_path_syllable_count` gives partial credit
+on the approach to the band. Case is irrelevant to counting
+syllables, so there is no `"ignore_case"` option, like
+`json_path_syllable_count`. A missing `path`, a malformed
+path, a non-integer, negative, or boolean bound, `min` above
+`max`, or neither bound given is a scorer error. On a string
+value the pass verdict negates `json_path_syllable_count` on
+the same path and bounds, and the same string scored the same
+way agrees with `not_syllable_count` on the bare string — both
+consistency checks are pinned in the tests.
 
 The `json_path_type_token_ratio` scorer is the type-token-ratio
 counterpart of `json_path`: where that scorer checks that the
@@ -7010,7 +7060,7 @@ make demo    # run both example suites through the CLI
   checks against `json_path_readability` on the bare
   string pinned in tests.~~
   (done in v1.62.0)
-- `json_path_not_syllable_count` scorer: the
+- ~~`json_path_not_syllable_count` scorer: the
   outside-the-bounds counterpart of
   `json_path_syllable_count` — it checks that the
   syllable count of the string at a JSON path falls
@@ -7023,4 +7073,21 @@ make demo    # run both example suites through the CLI
   given rejected or failing like
   `json_path_syllable_count`, and negation consistency
   checks against `json_path_syllable_count` on the bare
-  string pinned in tests.
+  string pinned in tests.~~
+  (done in v1.63.0)
+- `json_path_not_type_token_ratio` scorer: the
+  outside-the-bounds counterpart of
+  `json_path_type_token_ratio` — it checks that the
+  type-token ratio of the string at a JSON path falls
+  outside the bounded range (below `min` or above
+  `max`), all-or-nothing scoring complementing
+  `json_path_type_token_ratio` (where that scorer gives
+  partial credit on the approach to the band), with a
+  missing path, invalid JSON, a non-string value, a
+  bound outside [0, 1], `min` above `max`, or neither
+  bound given rejected or failing like
+  `json_path_type_token_ratio`, optional `"ignore_case"`
+  like `json_path_type_token_ratio`, and negation
+  consistency checks against
+  `json_path_type_token_ratio` on the bare string
+  pinned in tests.
