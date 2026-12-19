@@ -29235,6 +29235,510 @@ class TestJsonPathRegexCountScorer(unittest.TestCase):
                 self.assertEqual(path_score, bare_score)
 
 
+class TestJsonPathNotRegexCountScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_regex_count",
+                    "path": "$.message",
+                    "pattern": r"\d+",
+                    "min": 2,
+                    "max": 3,
+                }
+            ),
+            '{"message": "item 1"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn(r"pattern '\\d+' matched 1 time(s)", detail)
+        self.assertIn("below minimum 2", detail)
+        self.assertIn("$.message", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_regex_count",
+                    "path": "$.message",
+                    "pattern": r"\d+",
+                    "min": 2,
+                    "max": 3,
+                }
+            ),
+            '{"message": "1 2 3 4"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("matched 4 time(s)", detail)
+        self.assertIn("above maximum 3", detail)
+        self.assertIn("$.message", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails_all_or_nothing(self):
+        # Inside the band there is no partial credit, however
+        # close to an edge the count sits.
+        for value in ("1 2", "1 2 3"):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "json_path_not_regex_count",
+                        "path": "$.v",
+                        "pattern": r"\d+",
+                        "min": 2,
+                        "max": 3,
+                    }
+                ),
+                '{"v": "' + value + '"}',
+            )
+            self.assertFalse(ok, value)
+            self.assertIn("$.v", detail)
+            self.assertEqual(score, 0.0, value)
+
+    def test_boundaries_fail(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_regex_count",
+                    "path": "$.v",
+                    "pattern": r"x",
+                    "min": 2,
+                    "max": 2,
+                }
+            ),
+            '{"v": "x x"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_only_and_max_only(self):
+        # {"min": 2} passes only below two matches.
+        spec = {
+            "type": "json_path_not_regex_count",
+            "path": "$.v",
+            "pattern": r"\d+",
+            "min": 2,
+        }
+        ok, _, score = score_case(_case(spec), '{"v": "only 1"}')
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(_case(spec), '{"v": "1 2 3"}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+        # {"max": 1} passes only above one match.
+        spec = {
+            "type": "json_path_not_regex_count",
+            "path": "$.v",
+            "pattern": r"\bTODO\b",
+            "max": 1,
+        }
+        ok, _, score = score_case(
+            _case(spec), '{"v": "TODO and TODO again"}'
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(spec), '{"v": "TODO: fix this"}'
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_always_fails_on_a_string(self):
+        # No match count can fall below zero, so a min of 0
+        # fails every string value.
+        spec = {
+            "type": "json_path_not_regex_count",
+            "path": "$.v",
+            "pattern": r"x",
+            "min": 0,
+        }
+        for output in ('{"v": "clean"}', '{"v": "x x x"}'):
+            ok, _, score = score_case(_case(spec), output)
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_max_zero_passes_on_any_match(self):
+        spec = {
+            "type": "json_path_not_regex_count",
+            "path": "$.v",
+            "pattern": r"x",
+            "max": 0,
+        }
+        ok, _, score = score_case(_case(spec), '{"v": "one x"}')
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(_case(spec), '{"v": "clean"}')
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_non_overlapping_and_groups(self):
+        # "aaa" matches "aa" once non-overlapping, not twice,
+        # so it falls below a minimum of 2 and passes.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_regex_count",
+                    "path": "$.v",
+                    "pattern": "aa",
+                    "min": 2,
+                }
+            ),
+            '{"v": "aaa"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        # "(ab)+" matches "abab" once and "ab" once: 2 matches,
+        # inside [2, 2], so it fails.
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_regex_count",
+                    "path": "$.v",
+                    "pattern": r"(ab)+",
+                    "min": 2,
+                    "max": 2,
+                }
+            ),
+            '{"v": "abab ab"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_pattern_matches_every_position(self):
+        # "" matches 4 times in "abc", like regex_count, so it
+        # is above a maximum of 3 and inside [4, 4].
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_regex_count",
+                    "path": "$.v",
+                    "pattern": "",
+                    "max": 3,
+                }
+            ),
+            '{"v": "abc"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_regex_count",
+                    "path": "$.v",
+                    "pattern": "",
+                    "min": 4,
+                    "max": 4,
+                }
+            ),
+            '{"v": "abc"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case(
+                {
+                    "type": "json_path_not_regex_count",
+                    "path": "items[0].title",
+                    "pattern": r"step \d",
+                    "min": 2,
+                }
+            ),
+            '{"items": [{"title": "step 1 only"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_ignore_case(self):
+        spec = {
+            "type": "json_path_not_regex_count",
+            "path": "$.v",
+            "pattern": r"step",
+            "min": 2,
+        }
+        # Case-sensitively only one match: below the minimum.
+        ok, _, _ = score_case(
+            _case(spec), '{"v": "STEP one, step two"}'
+        )
+        self.assertTrue(ok)
+        # Case-insensitively two matches: inside the band.
+        ok, _, score = score_case(
+            _case({**spec, "ignore_case": True}),
+            '{"v": "STEP one, step two"}',
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "json_path_not_regex_count",
+                    "path": "$.v",
+                    "pattern": r"\d+",
+                    "min": 1,
+                }
+            ),
+            "{not json",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_key_and_index_fail(self):
+        for path in ("$.missing", "$.items[1]"):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "json_path_not_regex_count",
+                        "path": path,
+                        "pattern": r"\d+",
+                        "min": 1,
+                    }
+                ),
+                '{"items": ["a1"]}',
+            )
+            self.assertFalse(ok, path)
+            self.assertIn(path, detail)
+            self.assertEqual(score, 0.0, path)
+
+    def test_non_string_value_fails(self):
+        # Only a string has text to search: a number 42 is not
+        # cleared of matching \d+ a bounded number of times
+        # even though its string form would.
+        for output in (
+            '{"v": 42}',
+            '{"v": true}',
+            '{"v": null}',
+            '{"v": {"a": 1}}',
+            '{"v": [1, 2]}',
+        ):
+            ok, detail, score = score_case(
+                _case(
+                    {
+                        "type": "json_path_not_regex_count",
+                        "path": "$.v",
+                        "pattern": r"\d+",
+                        "min": 1,
+                    }
+                ),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertIn("to be a string", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_missing_path_or_pattern_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_regex_count",
+                        "pattern": r"\d+",
+                        "min": 1,
+                    }
+                ),
+                '{"v": "42"}',
+            )
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_regex_count",
+                        "path": "$.v",
+                        "min": 1,
+                    }
+                ),
+                '{"v": "42"}',
+            )
+
+    def test_non_string_pattern_raises(self):
+        # Checked before the output is parsed, like
+        # json_path_regex_count.
+        for pattern in (42, None, True, [r"\d+"]):
+            with self.assertRaises(ValueError, msg=repr(pattern)):
+                score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_regex_count",
+                            "path": "$.v",
+                            "pattern": pattern,
+                            "min": 1,
+                        }
+                    ),
+                    "{not json",
+                )
+
+    def test_invalid_regex_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_regex_count",
+                        "path": "$.v",
+                        "pattern": r"([",
+                        "min": 1,
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_bad_bounds_raise(self):
+        base = {
+            "type": "json_path_not_regex_count",
+            "path": "$.v",
+            "pattern": r"x",
+        }
+        for bounds in (
+            {},
+            {"min": 3, "max": 1},
+            {"min": -1},
+            {"max": -1},
+            {"min": 1.5},
+            {"max": "2"},
+            {"min": True},
+        ):
+            with self.assertRaises(ValueError, msg=repr(bounds)):
+                score_case(
+                    _case({**base, **bounds}), '{"v": "x x"}'
+                )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_regex_count",
+                        "path": "$.a..b",
+                        "pattern": r"x",
+                        "min": 1,
+                    }
+                ),
+                '{"a": {}}',
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_not_regex_count",
+                        "path": "$.v",
+                        "pattern": r"x",
+                        "min": 1,
+                        "ignore_case": "yes",
+                    }
+                ),
+                '{"v": "x"}',
+            )
+
+    def test_negates_json_path_regex_count_on_a_string(self):
+        # On a string value the pass verdict negates
+        # json_path_regex_count and the score is all-or-nothing:
+        # 1.0 outside the band, 0.0 inside it, where
+        # json_path_regex_count gives partial credit on the
+        # approach to the band.
+        for value, spec in (
+            ("item 1, item 2", {"pattern": r"\d+", "min": 2, "max": 3}),
+            ("only 1 here", {"pattern": r"\d+", "min": 2}),
+            ("x x x", {"pattern": r"x", "max": 2}),
+            ("clean", {"pattern": r"x", "max": 0}),
+            ("one x", {"pattern": r"x", "max": 0}),
+            ("clean", {"pattern": r"x", "min": 0}),
+            ("aaa", {"pattern": "aa", "min": 2}),
+            ("abc", {"pattern": "", "max": 3}),
+            (
+                "STEP one, step two",
+                {"pattern": r"step", "min": 2, "ignore_case": True},
+            ),
+            ("STEP one, step two", {"pattern": r"step", "min": 2}),
+        ):
+            with self.subTest(value=value, spec=spec):
+                output = '{"message": ' + json.dumps(value) + "}"
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_regex_count",
+                            "path": "$.message",
+                            **spec,
+                        }
+                    ),
+                    output,
+                )
+                pos_ok, _, _ = score_case(
+                    _case(
+                        {
+                            "type": "json_path_regex_count",
+                            "path": "$.message",
+                            **spec,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(not_ok, not pos_ok)
+                self.assertEqual(not_score, 0.0 if pos_ok else 1.0)
+
+    def test_not_a_bare_negation_off_string_values(self):
+        # Not a bare negation off string values: both scorers
+        # fail invalid JSON, a missing path, and a non-string
+        # value.
+        for output in ("{not json", '{"v": 42}', '{"other": "x"}'):
+            with self.subTest(output=output):
+                for kind in (
+                    "json_path_regex_count",
+                    "json_path_not_regex_count",
+                ):
+                    ok, _, score = score_case(
+                        _case(
+                            {
+                                "type": kind,
+                                "path": "$.v",
+                                "pattern": r"\d+",
+                                "min": 2,
+                                "max": 3,
+                            }
+                        ),
+                        output,
+                    )
+                    self.assertFalse(ok, kind)
+                    self.assertEqual(score, 0.0, kind)
+
+    def test_agrees_with_not_regex_count_on_the_bare_string(self):
+        # The same string scored the same way agrees with
+        # not_regex_count on the bare string.
+        for value, spec in (
+            ("item 1, item 2", {"pattern": r"\d+", "min": 2, "max": 3}),
+            ("only 1 here", {"pattern": r"\d+", "min": 2}),
+            ("x x x", {"pattern": r"x", "max": 2}),
+            ("clean", {"pattern": r"x", "max": 0}),
+            ("one x", {"pattern": r"x", "max": 0}),
+            ("aaa", {"pattern": "aa", "min": 2}),
+            ("abc", {"pattern": "", "max": 3}),
+            (
+                "STEP one, step two",
+                {"pattern": r"step", "min": 2, "ignore_case": True},
+            ),
+            ("STEP one, step two", {"pattern": r"step", "min": 2}),
+        ):
+            with self.subTest(value=value, spec=spec):
+                output = '{"message": ' + json.dumps(value) + "}"
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_regex_count",
+                            "path": "$.message",
+                            **spec,
+                        }
+                    ),
+                    output,
+                )
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_regex_count", **spec}),
+                    value,
+                )
+                self.assertEqual(path_ok, bare_ok)
+                self.assertEqual(path_score, bare_score)
+
+
 class TestJsonPathNotStartsWithScorer(unittest.TestCase):
     def test_different_start_passes(self):
         ok, detail, score = score_case(
