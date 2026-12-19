@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and thirty-two scorers: exact match, not-exact match, substring, contains-all,
+- One hundred and thirty-three scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, not-unique-words, sentence count, not-sentence-count, keyword density, not-keyword-density, average sentence length, not-average sentence length, sentence length variance, not-sentence-length variance, average word length, not-average word length, word length variance, not-word-length variance, readability, not-readability, syllable count, not-syllable count, type-token ratio, not-type-token ratio, hapax ratio, not-hapax ratio, stopword ratio, not-stopword ratio, content word ratio, not-content-word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path not-numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
@@ -28,7 +28,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   not-sentence length variance, JSON-path average
   word length, JSON-path not-average word length, JSON-path word length variance, JSON-path
   not-word length variance, JSON-path readability, JSON-path not-readability, JSON-path syllable count, JSON-path not-syllable count, JSON-path type-token ratio, JSON-path not-type-token ratio, JSON-path hapax ratio, JSON-path not-hapax ratio, JSON-path stopword ratio, JSON-path not-stopword ratio, JSON-path
-  content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path not-keyword-order, JSON-path contains-all, JSON-path not-contains-all, JSON-path contains-any, JSON-path not-contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON not-subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
+  content word ratio, JSON-path not-content-word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path not-keyword-order, JSON-path contains-all, JSON-path not-contains-all, JSON-path contains-any, JSON-path not-contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON not-subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
   length range, not-length range,
   numeric range, not-numeric range, numeric tolerance, not-numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
@@ -205,6 +205,7 @@ detail; the run continues with the remaining cases.
 | `json_path_stopword_ratio` | `{"path": "$.summary", "min": 0.1, "max": 0.4}` | the stopword ratio of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `json_path_not_stopword_ratio` | `{"path": "$.summary", "min": 0.1, "max": 0.4}` | the stopword ratio of the string at the JSON path falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; optional `"ignore_case": true`; invalid JSON, a missing path, or a non-string value fails) |
 | `json_path_content_word_ratio` | `{"path": "$.summary", "min": 0.6, "max": 0.9}` | the content word ratio of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
+| `json_path_not_content_word_ratio` | `{"path": "$.summary", "min": 0.6, "max": 0.9}` | the content word ratio of the string at the JSON path falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; optional `"ignore_case": true`; invalid JSON, a missing path, or a non-string value fails) |
 | `json_path_keyword_density` | `{"path": "$.summary", "keywords": ["step", "verify"], "min": 0.02, "max": 0.10}` | the keyword density of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `json_path_keyword_order` | `{"path": "$.summary", "keywords": ["step", "verify", "done"]}` | the string at the JSON path contains the keywords in the given order (empty list passes; optional `"ignore_case": true`) |
 | `json_path_not_keyword_order` | `{"path": "$.summary", "keywords": ["step", "verify", "done"]}` | the string at the JSON path does not contain the keywords in the given order (empty list fails; all-or-nothing; optional `"ignore_case": true`; invalid JSON, a missing path, or a non-string value fails) |
@@ -244,7 +245,7 @@ description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (132):
+# Scorers (133):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -310,6 +311,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_stopword_ratio            {"type": "json_path_stopword_ratio", "path": "$.summary", "min": 0.1, "max": 0.4}  the stopword ratio of the string at the JSON path falls in a bounded range
 #   json_path_not_stopword_ratio            {"type": "json_path_not_stopword_ratio", "path": "$.summary", "min": 0.1, "max": 0.4}  the stopword ratio of the string at the JSON path falls outside the bounded range
 #   json_path_content_word_ratio        {"type": "json_path_content_word_ratio", "path": "$.summary", "min": 0.6, "max": 0.9}  the content word ratio of the string at the JSON path falls in a bounded range
+#   json_path_not_content_word_ratio        {"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.6, "max": 0.9}  the content word ratio of the string at the JSON path falls outside the bounded range
 #   json_path_keyword_density           {"type": "json_path_keyword_density", "path": "$.summary", "keywords": ["step", "verify"], "min": 0.02, "max": 0.1}  the keyword density of the string at the JSON path falls in a bounded range
 #   json_path_keyword_order             {"type": "json_path_keyword_order", "path": "$.summary", "keywords": ["step", "verify", "done"]}  the string at the JSON path contains the keywords in the given order
 #   json_path_not_keyword_order         {"type": "json_path_not_keyword_order", "path": "$.summary", "keywords": ["step", "verify", "done"]}  the string at the JSON path does not contain the keywords in the given order
@@ -2227,6 +2229,66 @@ neither bound given, or a malformed path is a scorer error. The
 same string scored the same way agrees with
 `content_word_ratio` on the bare string — that consistency
 check is pinned in the tests.
+
+The `json_path_not_content_word_ratio` scorer is the
+outside-the-bounds counterpart of
+`json_path_content_word_ratio`: where that scorer checks that
+a string at a path stays information-dense within a bounded
+range, this one checks that it does not stay in that range —
+a summary that must either stay padded with function words
+or read as dense content rather than settle into a middling
+content-word share, a reply that must fall under or over a
+content-word-ratio band rather than inside it. The ratio is
+measured the same way `json_path_content_word_ratio`
+measures it, like `content_word_ratio`: the count of words
+not in the built-in English stopword list divided by the
+total word count, so 1.0 means the value is nothing but
+content words and a low ratio means it is padded with
+function words — the same fraction as `1 - stopword_ratio`.
+Words are the whitespace-separated tokens of the stripped
+value with a content word by exact token, so `"the,"` and
+`"the"` are different words and the first is a content word
+even though the second is a stopword. The list itself is
+lowercase, so without `"ignore_case"` a capitalised `"The"`
+at the start of a sentence is a content word; with it,
+words are case-folded before comparing, so it is a
+stopword, like `json_path_content_word_ratio`; the detail
+still names the ratio, not the folded words. It passes when
+the ratio falls outside `[min, max]` — below `min` or above
+`max`; at least one bound is required, and a missing bound
+is unbounded on that side, so `{"min": 0.6}` passes only
+below that ratio and `{"max": 0.9}` passes only above it,
+and bounds must lie in [0, 1] because a ratio is a fraction
+of the value's words. A `min` of 0 with no `max`, or a
+`max` of 1 with no `min`, always fails, because
+`json_path_content_word_ratio` passes it for every string
+value: no ratio can fall below zero or above one. A value
+with no words has a ratio of 0 for this check, so it passes
+only when that falls below a positive `min`, negating
+`json_path_content_word_ratio` there too. It uses the same
+path language, so `$.summary` and `items[0].title` both
+work, and the same failure modes: an output that is not
+valid JSON fails with a score of 0.0 rather than passing, a
+missing key or index fails the same way, and a value at the
+path that is not a string — a number, a bool, null, an
+object — fails too, because only a string has words to
+measure, so a number `42` has no content word ratio even
+though its string form would be one word; on those inputs
+this is not a bare negation of
+`json_path_content_word_ratio`, which also fails them. The
+score is all-or-nothing, complementing
+`json_path_content_word_ratio` on a string value: 1.0 when
+the ratio falls outside the band, 0.0 when it falls
+inside, where `json_path_content_word_ratio` gives partial
+credit on the approach to the band. A missing `path`, a
+malformed path, a non-numeric, non-finite, or boolean
+bound, a bound outside [0, 1], `min` above `max`, neither
+bound given, or a non-boolean `"ignore_case"` is a scorer
+error. On a string value the pass verdict negates
+`json_path_content_word_ratio` on the same path and bounds,
+and the same string scored the same way agrees with
+`not_content_word_ratio` on the bare string — both
+consistency checks are pinned in the tests.
 
 The `json_path_keyword_density` scorer is the keyword-density
 counterpart of `json_path`: where that scorer checks that the
@@ -7300,7 +7362,7 @@ make demo    # run both example suites through the CLI
   `json_path_stopword_ratio` on the bare string
   pinned in tests.~~
   (done in v1.66.0)
-- `json_path_not_content_word_ratio` scorer: the
+- ~~`json_path_not_content_word_ratio` scorer: the
   outside-the-bounds counterpart of
   `json_path_content_word_ratio` — it checks that the
   content word ratio of the string at a JSON path falls
@@ -7315,4 +7377,22 @@ make demo    # run both example suites through the CLI
   like `json_path_content_word_ratio`, and negation
   consistency checks against
   `json_path_content_word_ratio` on the bare string
+  pinned in tests.~~
+  (done in v1.67.0)
+- `json_path_not_keyword_density` scorer: the
+  outside-the-bounds counterpart of
+  `json_path_keyword_density` — it checks that the
+  keyword density of the string at a JSON path falls
+  outside the bounded range (below `min` or above
+  `max`), all-or-nothing scoring complementing
+  `json_path_keyword_density` (where that scorer gives
+  partial credit on the approach to the band), with a
+  missing path, invalid JSON, a non-string value, a
+  missing or empty `keywords` list, a bound outside
+  [0, 1], `min` above `max`, or neither bound given
+  rejected or failing like
+  `json_path_keyword_density`, optional `"ignore_case"`
+  like `json_path_keyword_density`, and negation
+  consistency checks against
+  `json_path_keyword_density` on the bare string
   pinned in tests.

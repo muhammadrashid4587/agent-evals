@@ -24821,6 +24821,232 @@ class TestJsonPathContentWordRatioScorer(unittest.TestCase):
 
 
 
+class TestJsonPathNotContentWordRatioScorer(unittest.TestCase):
+    def test_below_minimum_passes(self):
+        # "the and of the" — no content words: 0.0, below 0.6.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.6, "max": 0.9}),
+            '{"summary": "the and of the"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("content word ratio 0.000 (0 of 4 words are content words), below minimum 0.6", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_above_maximum_passes(self):
+        # "cats dogs birds" — every word content: 1.0, above 0.9.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.6, "max": 0.9}),
+            '{"summary": "cats dogs birds"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("content word ratio 1.000 (3 of 3 words are content words), above maximum 0.9", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_within_bounds_fails_all_or_nothing(self):
+        # "the cat sat on the mat" — 3 of 6 content: 0.5 inside [0.4, 0.6].
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.4, "max": 0.6}),
+            '{"summary": "the cat sat on the mat"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("content word ratio 0.500 (3 of 6 words are content words) within [min 0.4, max 0.6]", detail)
+        self.assertIn("$.summary", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_boundaries_fail(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.5, "max": 0.5}),
+            '{"summary": "the cat sat on the mat"}',
+        )
+        self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_min_only_passes_below_and_fails_at_or_above(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.6}),
+            '{"summary": "the and of the"}',
+        )
+        self.assertTrue(ok); self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.5}),
+            '{"summary": "the cat sat on the mat"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [min 0.5, no maximum]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_max_only_passes_above_and_fails_at_or_below(self):
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "max": 0.9}),
+            '{"summary": "cats dogs birds"}',
+        )
+        self.assertTrue(ok); self.assertEqual(score, 1.0)
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "max": 0.6}),
+            '{"summary": "the cat sat on the mat"}',
+        )
+        self.assertFalse(ok)
+        self.assertIn("within [no minimum, max 0.6]", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_min_zero_and_max_one_always_fail(self):
+        for value in ("", "the cat"):
+            for bounds in ({"min": 0}, {"max": 1}):
+                with self.subTest(value=value, bounds=bounds):
+                    ok, _, score = score_case(
+                        _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", **bounds}),
+                        '{"summary": ' + json.dumps(value) + "}",
+                    )
+                    self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_no_words_passes_only_when_zero_outside_band(self):
+        for value in ("", "   "):
+            with self.subTest(value=value):
+                ok, detail, score = score_case(
+                    _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.6}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertTrue(ok)
+                self.assertIn("content word ratio 0.000 (0 of 0 words are content words), below minimum 0.6", detail)
+                self.assertEqual(score, 1.0)
+                ok, _, score = score_case(
+                    _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "max": 0.9}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertFalse(ok); self.assertEqual(score, 0.0)
+                ok, _, score = score_case(
+                    _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0, "max": 0}),
+                    '{"summary": ' + json.dumps(value) + "}",
+                )
+                self.assertFalse(ok); self.assertEqual(score, 0.0)
+
+    def test_ignore_case_folds_before_counting(self):
+        # Without ignore_case "The" is content: 2/3 inside [0.6, 0.7];
+        # folded only "cat" is content: 1/3, below the minimum.
+        ok, _, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.6, "max": 0.7}),
+            '{"summary": "The and cat"}',
+        )
+        self.assertFalse(ok); self.assertEqual(score, 0.0)
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.6, "max": 0.7, "ignore_case": True}),
+            '{"summary": "The and cat"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("content word ratio 0.333 (1 of 3 words are content words), below minimum 0.6", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_tokenization_is_naive_about_punctuation(self):
+        # "the," is not the stopword "the": 2/2 content, above 0.9.
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "max": 0.9}),
+            '{"summary": "the, cat"}',
+        )
+        self.assertTrue(ok)
+        self.assertIn("content word ratio 1.000 (2 of 2 words are content words)", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_bare_path_and_array_index(self):
+        ok, _, _ = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "items[0].title", "min": 0.6, "max": 0.9}),
+            '{"items": [{"title": "the and of the"}]}',
+        )
+        self.assertTrue(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.6}),
+            "{not json",
+        )
+        self.assertFalse(ok); self.assertIn("not valid JSON", detail); self.assertEqual(score, 0.0)
+
+    def test_missing_key_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "json_path_not_content_word_ratio", "path": "$.missing", "min": 0.6}),
+            '{"items": [1]}',
+        )
+        self.assertFalse(ok); self.assertIn("missing", detail); self.assertEqual(score, 0.0)
+
+    def test_non_string_value_fails(self):
+        for value in ("42", "true", "null", '["hello"]', '{"a": 1}'):
+            with self.subTest(value=value):
+                ok, detail, score = score_case(
+                    _case({"type": "json_path_not_content_word_ratio", "path": "$.v", "min": 0.6}),
+                    '{"v": ' + value + "}",
+                )
+                self.assertFalse(ok); self.assertIn("string", detail); self.assertEqual(score, 0.0)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_content_word_ratio", "min": 0.6}), '{"summary": "cats dogs birds"}')
+
+    def test_no_bounds_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_content_word_ratio", "path": "$.summary"}), '{"summary": "cats dogs birds"}')
+
+    def test_min_above_max_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.9, "max": 0.6}), '{"summary": "cats dogs birds"}')
+
+    def test_invalid_bound_raises(self):
+        for bound in ("many", True, -0.1, 1.5, float("inf"), float("nan")):
+            with self.subTest(bound=bound):
+                with self.assertRaises(ValueError):
+                    score_case(_case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": bound}), '{"summary": "cats dogs birds"}')
+
+    def test_non_bool_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_content_word_ratio", "path": "$.summary", "min": 0.6, "ignore_case": "yes"}), '{"summary": "cats dogs birds"}')
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "json_path_not_content_word_ratio", "path": "$.a..b", "min": 0.6}), '{"a": {}}')
+
+    def test_negates_json_path_content_word_ratio(self):
+        for value, bounds in (
+            ("the and of the", {"min": 0.6, "max": 0.9}),
+            ("cats dogs birds", {"min": 0.6, "max": 0.9}),
+            ("the cat sat on the mat", {"min": 0.4, "max": 0.6}),
+            ("the cat sat on the mat", {"min": 0.5, "max": 0.5}),
+            ("the and of the", {"min": 0.6}),
+            ("the cat sat on the mat", {"max": 0.6}),
+            ("", {"min": 0.6}),
+            ("", {"max": 0.9}),
+            ("   ", {"min": 0}),
+            ("the cat", {"max": 1}),
+            ("The and cat", {"min": 0.6, "max": 0.7}),
+            ("The and cat", {"min": 0.6, "max": 0.7, "ignore_case": True}),
+            ("the, cat", {"max": 0.9}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                output = '{"summary": ' + json.dumps(value) + "}"
+                not_ok, _, not_score = score_case(
+                    _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", **bounds}), output)
+                ok, _, _ = score_case(
+                    _case({"type": "json_path_content_word_ratio", "path": "$.summary", **bounds}), output)
+                self.assertEqual(not_ok, not ok)
+                self.assertEqual(not_score, 1.0 if not_ok else 0.0)
+
+    def test_agrees_with_not_content_word_ratio_on_the_bare_string(self):
+        for value, bounds in (
+            ("the and of the", {"min": 0.6, "max": 0.9}),
+            ("cats dogs birds", {"min": 0.6, "max": 0.9}),
+            ("the cat sat on the mat", {"min": 0.4, "max": 0.6}),
+            ("the and of the", {"min": 0.6}),
+            ("", {"min": 0.6}),
+            ("The and cat", {"min": 0.6, "max": 0.7, "ignore_case": True}),
+        ):
+            with self.subTest(value=value, bounds=bounds):
+                path_ok, _, path_score = score_case(
+                    _case({"type": "json_path_not_content_word_ratio", "path": "$.summary", **bounds}),
+                    '{"summary": ' + json.dumps(value) + "}")
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_content_word_ratio", **bounds}), value)
+                self.assertEqual(path_ok, bare_ok)
+                self.assertAlmostEqual(path_score, bare_score)
+
+
 class TestJsonPathKeywordDensityScorer(unittest.TestCase):
     def test_within_bounds_passes(self):
         # 4 keyword hits in 8 words: density 0.5.
