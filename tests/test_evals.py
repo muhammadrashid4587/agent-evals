@@ -35366,6 +35366,256 @@ class TestEndsWithAnyScorer(unittest.TestCase):
         self.assertFalse(one_ok)
 
 
+class TestNotEndsWithAnyScorer(unittest.TestCase):
+    def test_no_listed_suffix_passes(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_ends_with_any",
+                    "suffixes": ["etc.", "and so on"],
+                }
+            ),
+            "The answer is 42",
+        )
+        self.assertTrue(ok)
+        self.assertIn("does not end with any of", detail)
+        self.assertIn("'etc.'", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_first_suffix_match_fails(self):
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_ends_with_any",
+                    "suffixes": ["etc.", "and so on"],
+                }
+            ),
+            "apples, pears, etc.",
+        )
+        self.assertFalse(ok)
+        self.assertIn("not to end with any of", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_later_suffix_match_fails(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_ends_with_any",
+                    "suffixes": ["etc.", "and so on"],
+                }
+            ),
+            "apples, pears, and so on",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_full_equality_fails(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_ends_with_any", "suffixes": ["yes", "no"]}
+            ),
+            "no",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_near_miss_passes_with_complement_score(self):
+        # "goodbye world" matches 6 of 11 characters of
+        # "hello world" from the end and none of "xyz", so
+        # the best match fraction is 6/11 and the score is
+        # 5/11.
+        ok, detail, score = score_case(
+            _case(
+                {
+                    "type": "not_ends_with_any",
+                    "suffixes": ["hello world", "xyz"],
+                }
+            ),
+            "goodbye world",
+        )
+        self.assertTrue(ok)
+        self.assertIn("'hello world'", detail)
+        self.assertAlmostEqual(score, 5 / 11)
+
+    def test_best_suffix_wins_not_first(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_ends_with_any",
+                    "suffixes": ["xyzabc", "hello world"],
+                }
+            ),
+            "goodbye world",
+        )
+        self.assertTrue(ok)
+        self.assertAlmostEqual(score, 5 / 11)
+
+    def test_empty_list_passes(self):
+        # It forbids nothing, like not_contains_any.
+        ok, detail, score = score_case(
+            _case({"type": "not_ends_with_any", "suffixes": []}),
+            "anything at all",
+        )
+        self.assertTrue(ok)
+        self.assertIn("no suffixes", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_empty_suffix_fails(self):
+        ok, _, score = score_case(
+            _case(
+                {"type": "not_ends_with_any", "suffixes": ["hello", ""]}
+            ),
+            "anything at all",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_whitespace_only_suffix_fails(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_ends_with_any",
+                    "suffixes": ["hello", "   "],
+                }
+            ),
+            "anything at all",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_suffixes_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_ends_with_any"}), "hello")
+
+    def test_non_list_suffixes_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_ends_with_any", "suffixes": "hello"}
+                ),
+                "hello",
+            )
+
+    def test_non_string_suffix_entry_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "not_ends_with_any", "suffixes": ["42", 42]}
+                ),
+                "the answer is 42",
+            )
+
+    def test_surrounding_whitespace_ignored(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_ends_with_any",
+                    "suffixes": ["world", "there"],
+                }
+            ),
+            "  hello world\n",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_ends_with_any",
+                    "suffixes": ["world", "there"],
+                    "ignore_case": True,
+                }
+            ),
+            "hello THERE",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_case_matters_without_ignore_case(self):
+        ok, _, score = score_case(
+            _case(
+                {
+                    "type": "not_ends_with_any",
+                    "suffixes": ["world", "there"],
+                }
+            ),
+            "hello THERE",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_ends_with_any",
+                        "suffixes": ["hello"],
+                        "ignore_case": "yes",
+                    }
+                ),
+                "hello",
+            )
+
+    def test_negates_ends_with_any(self):
+        # Verdict negates ends_with_any and the score
+        # complements it, empty list included.
+        for value, suffixes in (
+            ("The answer is 42", ["is 42", "Thank you"]),
+            ("goodbye world", ["hello world", "xyz"]),
+            ("goodbye", ["hello", "hi"]),
+            ("anything at all", []),
+            ("anything at all", ["hello", ""]),
+            ("hello", ["hello", "hi"]),
+        ):
+            with self.subTest(value=value, suffixes=suffixes):
+                not_ok, _, not_score = score_case(
+                    _case(
+                        {
+                            "type": "not_ends_with_any",
+                            "suffixes": suffixes,
+                        }
+                    ),
+                    value,
+                )
+                any_ok, _, any_score = score_case(
+                    _case(
+                        {"type": "ends_with_any", "suffixes": suffixes}
+                    ),
+                    value,
+                )
+                self.assertEqual(not_ok, not any_ok)
+                self.assertAlmostEqual(not_score, 1.0 - any_score)
+
+    def test_agrees_with_not_ends_with_on_single_suffix(self):
+        for value, suffix in (
+            ("apples, etc.", "etc."),
+            ("goodbye world", "hello world"),
+            ("goodbye", "hello"),
+            ("anything at all", ""),
+            ("hello", "hello"),
+        ):
+            with self.subTest(value=value, suffix=suffix):
+                any_ok, _, any_score = score_case(
+                    _case(
+                        {
+                            "type": "not_ends_with_any",
+                            "suffixes": [suffix],
+                        }
+                    ),
+                    value,
+                )
+                single_ok, _, single_score = score_case(
+                    _case(
+                        {"type": "not_ends_with", "suffix": suffix}
+                    ),
+                    value,
+                )
+                self.assertEqual(any_ok, single_ok)
+                self.assertAlmostEqual(any_score, single_score)
+
+
 class TestOneOfScorer(unittest.TestCase):
     def test_allowed_value_passes(self):
         ok, detail, score = score_case(
