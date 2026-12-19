@@ -10393,6 +10393,188 @@ class TestContainsRegexScorer(unittest.TestCase):
         self.assertEqual(report.results[1].score, 0.0)
 
 
+class TestNotContainsRegexScorer(unittest.TestCase):
+    def test_no_match_anywhere_passes(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_contains_regex", "pattern": r"\d+"}),
+            "took a while",
+        )
+        self.assertTrue(ok)
+        self.assertIn("did not match", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_match_anywhere_fails(self):
+        ok, detail, score = score_case(
+            _case({"type": "not_contains_regex", "pattern": r"\d+"}),
+            "took 42 seconds",
+        )
+        self.assertFalse(ok)
+        self.assertIn("matched", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_anchored_pattern_only_fails_on_whole_output(self):
+        # Anchors still work: ^USR-\d+$ does not match an output
+        # that merely contains such a code, so that passes.
+        for output, expected in (
+            ("USR-1234", False),
+            ("id USR-1234 ok", True),
+        ):
+            ok, _, score = score_case(
+                _case(
+                    {
+                        "type": "not_contains_regex",
+                        "pattern": r"^USR-\d+$",
+                    }
+                ),
+                output,
+            )
+            self.assertEqual(ok, expected, output)
+            self.assertEqual(score, 1.0 if expected else 0.0, output)
+
+    def test_empty_pattern_fails(self):
+        # An empty pattern matches everywhere, so no output can
+        # avoid it — not even an empty one.
+        for output in ("anything", ""):
+            ok, _, score = score_case(
+                _case({"type": "not_contains_regex", "pattern": ""}),
+                output,
+            )
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_empty_output_passes(self):
+        ok, _, score = score_case(
+            _case({"type": "not_contains_regex", "pattern": r"\d+"}),
+            "",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_ignore_case(self):
+        spec = {"type": "not_contains_regex", "pattern": r"error|fail"}
+        ok, _, _ = score_case(_case(spec), "ERROR")
+        self.assertTrue(ok)
+        ok, _, score = score_case(
+            _case({**spec, "ignore_case": True}), "ERROR"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_missing_pattern_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(_case({"type": "not_contains_regex"}), "x")
+
+    def test_non_string_pattern_raises(self):
+        # Like contains_regex, a number is a scorer error instead
+        # of silently matching the stringified value.
+        for bad in (42, 3.5, [r"\d+"], None, True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    score_case(
+                        _case(
+                            {
+                                "type": "not_contains_regex",
+                                "pattern": bad,
+                            }
+                        ),
+                        "42",
+                    )
+
+    def test_invalid_pattern_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "not_contains_regex", "pattern": "("}),
+                "x",
+            )
+
+    def test_non_boolean_ignore_case_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "not_contains_regex",
+                        "pattern": r"hello",
+                        "ignore_case": "true",
+                    }
+                ),
+                "HELLO",
+            )
+
+    def test_negates_contains_regex(self):
+        # The pass verdict negates contains_regex and the score
+        # complements it.
+        for output, spec in (
+            ("took 42 seconds", {"pattern": r"\d+"}),
+            ("took a while", {"pattern": r"\d+"}),
+            ("USR-42", {"pattern": r"^USR-\d+$"}),
+            ("id USR-42 ok", {"pattern": r"^USR-\d+$"}),
+            ("anything", {"pattern": ""}),
+            ("", {"pattern": ""}),
+            ("ERROR", {"pattern": r"error", "ignore_case": True}),
+            ("ERROR", {"pattern": r"error"}),
+        ):
+            with self.subTest(output=output, spec=spec):
+                not_ok, _, not_score = score_case(
+                    _case({"type": "not_contains_regex", **spec}),
+                    output,
+                )
+                contains_ok, _, contains_score = score_case(
+                    _case({"type": "contains_regex", **spec}),
+                    output,
+                )
+                self.assertEqual(not_ok, not contains_ok)
+                self.assertEqual(not_score, 1.0 - contains_score)
+
+    def test_agrees_with_single_pattern_not_regex(self):
+        for output, spec in (
+            ("took 42 seconds", {"pattern": r"\d+"}),
+            ("took a while", {"pattern": r"\d+"}),
+            ("ERROR", {"pattern": r"error", "ignore_case": True}),
+        ):
+            with self.subTest(output=output, spec=spec):
+                ok, _, score = score_case(
+                    _case({"type": "not_contains_regex", **spec}),
+                    output,
+                )
+                list_spec = {
+                    "type": "not_regex",
+                    "patterns": [spec["pattern"]],
+                }
+                if "ignore_case" in spec:
+                    list_spec["ignore_case"] = spec["ignore_case"]
+                list_ok, _, list_score = score_case(
+                    _case(list_spec), output
+                )
+                self.assertEqual(ok, list_ok)
+                self.assertEqual(score, list_score)
+
+    def test_agrees_with_json_path_not_contains_regex(self):
+        # The same string scored at a JSON path agrees with the
+        # whole-output scorer on the bare string.
+        for value, spec in (
+            ("took 42 seconds", {"pattern": r"\d+"}),
+            ("took a while", {"pattern": r"\d+"}),
+            ("ERROR", {"pattern": r"error", "ignore_case": True}),
+        ):
+            with self.subTest(value=value, spec=spec):
+                bare_ok, _, bare_score = score_case(
+                    _case({"type": "not_contains_regex", **spec}),
+                    value,
+                )
+                path_ok, _, path_score = score_case(
+                    _case(
+                        {
+                            "type": "json_path_not_contains_regex",
+                            "path": "$.message",
+                            **spec,
+                        }
+                    ),
+                    '{"message": ' + json.dumps(value) + "}",
+                )
+                self.assertEqual(bare_ok, path_ok)
+                self.assertEqual(bare_score, path_score)
+
+
 class TestJsonSchemaScorer(unittest.TestCase):
     def test_matching_shape(self):
         ok, _, _ = score_case(

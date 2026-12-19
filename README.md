@@ -15,9 +15,9 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and thirty-six scorers: exact match, not-exact match, substring, contains-all,
+- One hundred and thirty-seven scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, not-unique-words, sentence count, not-sentence-count, keyword density, not-keyword-density, average sentence length, not-average sentence length, sentence length variance, not-sentence-length variance, average word length, not-average word length, word length variance, not-word-length variance, readability, not-readability, syllable count, not-syllable count, type-token ratio, not-type-token ratio, hapax ratio, not-hapax ratio, stopword ratio, not-stopword ratio, content word ratio, not-content-word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
-  contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
+  contains-regex, not-contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path not-numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
   regex-all, JSON-path not-regex-all, JSON-path not-regex-any, JSON-path one-of, JSON-path not-one-of, JSON-path
@@ -154,6 +154,7 @@ detail; the run continues with the remaining cases.
 | `content_word_ratio` | `{"min": 0.6, "max": 0.9}` | the output's content word ratio (words not in the built-in English stopword list / total words) falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
 | `not_content_word_ratio` | `{"min": 0.6, "max": 0.9}` | the output's content word ratio (words not in the built-in English stopword list / total words) falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; optional `"ignore_case": true`) |
 | `contains_regex` | `{"pattern": "^\\d+$"}` | the regex matches anywhere in the output (optional `"ignore_case": true` for a case-insensitive match; a non-string `pattern` is a scorer error) |
+| `not_contains_regex` | `{"pattern": "^\\d+$"}` | the output contains no match for the regex (all-or-nothing; score complements `contains_regex`; optional `"ignore_case": true` for a case-insensitive match; a non-string or invalid `pattern` is a scorer error) |
 | `json_schema` | `{"schema": {"name": "str", "age": "int"}}` | output is valid JSON with the given shape |
 | `json_not_schema` | `{"schema": {"error": "str"}}` | output is valid JSON without the given shape (extra fields do not stop the shape matching; invalid JSON fails) |
 | `json_path` | `{"path": "$.result.total", "expected": 42}` | the value at the JSON path equals the expected value (optional `tolerance` for numbers) |
@@ -248,7 +249,7 @@ description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (136):
+# Scorers (137):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -325,6 +326,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_not_contains_any          {"type": "json_path_not_contains_any", "path": "$.summary", "substrings": ["hello", "hi"]}  the string at the JSON path contains none of the listed substrings
 #   json_path_contains_regex                {"type": "json_path_contains_regex", "path": "$.message", "pattern": "\\d+"}  the string at the JSON path contains a match for the regex
 #   json_path_not_contains_regex            {"type": "json_path_not_contains_regex", "path": "$.message", "pattern": "\\d+"}  the string at the JSON path contains no match for the regex
+#   not_contains_regex                      {"type": "not_contains_regex", "pattern": "^\\d+$"}  the output contains no match for the regex
 #   json_path_not_starts_with           {"type": "json_path_not_starts_with", "path": "$.message", "prefix": "Sorry"}  the string at the JSON path does not start with the prefix
 #   json_path_not_ends_with             {"type": "json_path_not_ends_with", "path": "$.message", "suffix": "etc."}  the string at the JSON path does not end with the suffix
 #   json_path_not_fuzzy                 {"type": "json_path_not_fuzzy", "path": "$.message", "expected": "hello world", "threshold": 0.8}  the string at the JSON path is not similar to the expected string
@@ -4584,6 +4586,35 @@ that passes a number where a pattern belongs fails loudly instead
 of matching the digits of that number. An invalid regex is a scorer
 error too. It is all-or-nothing: 1.0 on a match, 0.0 otherwise.
 
+The `not_contains_regex` scorer is the not-contains
+counterpart of `contains_regex`: where that scorer checks
+that the whole output mentions something shaped like a
+pattern, this one checks that it does not — an answer that
+must not leak a phone number or an order code, a summary
+that must not cite a date, a reply that must contain no
+digits at all. It delegates to `contains_regex` and negates
+the verdict, so the pattern matches anywhere in the output
+(`re.search`): `\d+` fails on digits anywhere in it, while
+`^USR-\d+$` only fails when the whole output is such a
+code. The `pattern` must be a string, like
+`contains_regex`, so a suite that passes a number where a
+pattern belongs is a scorer error instead of silently
+matching the stringified value, and an invalid regex is a
+scorer error too. It accepts an optional
+`"ignore_case": true`, matching with `re.IGNORECASE` like
+`contains_regex`; the detail still names the pattern as
+written in the spec. The score is all-or-nothing,
+complementing `contains_regex`: 1.0 when the pattern
+matches nowhere, 0.0 when it matches anywhere, and an
+empty pattern fails on any output, because it matches
+everywhere. A missing or non-string `pattern`, an invalid
+regex, or a non-boolean `ignore_case` is a scorer error.
+The pass verdict negates `contains_regex` and the score
+complements it, a single-pattern `not_regex` agrees the
+same way, and against the string at a JSON path it agrees
+with `json_path_not_contains_regex` — those consistency
+checks are pinned in the tests.
+
 The `not_exact` scorer is the bare not-exact counterpart of
 `exact`: where `exact` checks that the whole output equals an
 expected string, this one checks that it does not — an answer
@@ -4607,12 +4638,12 @@ consistency checks are pinned in the tests.
 
 The `exact` and `not_exact` scorers and the fourteen string scorers — `contains`, `contains_all`,
 `contains_any`, `not_contains`, `not_contains_all`, `not_contains_any`, `not_keyword_order`, `count`, `not_count`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `one_of`, `not_one_of` — and the
-`fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `not_regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, `not_regex_any`, `unique_words`, `not_unique_words`, `keyword_density`, `not_keyword_density`, `type_token_ratio`, `not_type_token_ratio`, `hapax_ratio`, `not_hapax_ratio`, `stopword_ratio`, `not_stopword_ratio`, `content_word_ratio`, `not_content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_not_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_contains_regex`, `json_path_not_contains_regex`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, and `contains_regex` scorers all accept an optional `"ignore_case": true`
+`fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `not_regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, `not_regex_any`, `unique_words`, `not_unique_words`, `keyword_density`, `not_keyword_density`, `type_token_ratio`, `not_type_token_ratio`, `hapax_ratio`, `not_hapax_ratio`, `stopword_ratio`, `not_stopword_ratio`, `content_word_ratio`, `not_content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_not_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_contains_regex`, `json_path_not_contains_regex`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, `contains_regex`, and `not_contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
 `{"type": "exact", "expected": "Hello", "ignore_case": true}`.
 When set, the expected strings and the output are case-folded
 (`str.casefold`, so non-ASCII case pairs compare equal too) before
-comparing — `regex`, `contains_regex`, `regex_count`, `not_regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, and `not_regex_any` match with `re.IGNORECASE` instead — so `"Hello"`
+comparing — `regex`, `contains_regex`, `not_contains_regex`, `regex_count`, `not_regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, and `not_regex_any` match with `re.IGNORECASE` instead — so `"Hello"`
 matches `"hello"` and a forbidden phrase
 fails `not_contains` in any casing. Scores and partial credit are
 unchanged — a `contains_all` case that finds 3 of 4 substrings in
@@ -7570,7 +7601,7 @@ make demo    # run both example suites through the CLI
   `json_path_contains_regex` on the bare string
   pinned in tests.~~
   (done in v1.70.0)
-- `not_contains_regex` scorer: the not-contains
+- ~~`not_contains_regex` scorer: the not-contains
   counterpart of `contains_regex` — it checks that the
   whole output contains no match for a regex pattern,
   all-or-nothing, with a non-string or invalid pattern
@@ -7578,4 +7609,14 @@ make demo    # run both example suites through the CLI
   `"ignore_case"` like `contains_regex`, and negation
   consistency checks against `contains_regex` and
   `json_path_not_contains_regex` on the bare string
-  pinned in tests.
+  pinned in tests.~~
+  (done in v1.71.0)
+- `json_path_regex_count` scorer: the JSON-path
+  counterpart of `regex_count` — it checks that a regex
+  matches a bounded number of times in the string at a
+  JSON path, with partial credit like `regex_count`, a
+  missing path, invalid JSON, a non-string value, or an
+  invalid pattern rejected or failing like
+  `json_path_contains_regex`, optional `"ignore_case"`
+  like `regex_count`, and consistency checks against
+  `regex_count` on the bare string pinned in tests.
