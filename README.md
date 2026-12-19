@@ -220,6 +220,7 @@ detail; the run continues with the remaining cases.
 | `json_path_regex_count` | `{"path": "$.message", "pattern": "\\d+", "min": 2, "max": 3}` | the regex matches a bounded number of times in the string at the JSON path (at least one of `min`/`max` required; partial credit like `regex_count`; optional `"ignore_case": true`; invalid JSON, a missing path, or a non-string value fails; a non-string or invalid `pattern` is a scorer error) |
 | `json_path_not_regex_count` | `{"path": "$.message", "pattern": "\\d+", "min": 2, "max": 3}` | the regex matches a number of times outside the bounded range in the string at the JSON path (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; optional `"ignore_case": true`; invalid JSON, a missing path, or a non-string value fails; a non-string or invalid `pattern` is a scorer error) |
 | `json_path_substring_count` | `{"path": "$.message", "substring": "step", "min": 2, "max": 3}` | the literal substring occurs a bounded number of times in the string at the JSON path (at least one of `min`/`max` required; partial credit like `count`; optional `"ignore_case": true`; invalid JSON, a missing path, or a non-string value fails; a missing, empty, or non-string `substring` is a scorer error) |
+| `json_path_not_substring_count` | `{"path": "$.message", "substring": "step", "min": 2, "max": 3}` | the literal substring occurs a number of times outside the bounded range in the string at the JSON path (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; optional `"ignore_case": true`; invalid JSON, a missing path, or a non-string value fails; a missing, empty, or non-string `substring` is a scorer error) |
 | `json_path_not_starts_with` | `{"path": "$.message", "prefix": "Sorry"}` | the string at the JSON path does not start with the prefix (score complements `json_path_starts_with`; an empty prefix fails; optional `"ignore_case": true`) |
 | `json_path_not_ends_with` | `{"path": "$.message", "suffix": "etc."}` | the string at the JSON path does not end with the suffix (score complements `json_path_ends_with`; an empty suffix fails; optional `"ignore_case": true`) |
 | `json_path_not_fuzzy` | `{"path": "$.message", "expected": "hello world", "threshold": 0.8}` | the string at the JSON path is not similar to the expected string (SequenceMatcher ratio below `threshold`, default 0.8; score complements `json_path_fuzzy`; optional `"ignore_case": true`) |
@@ -252,7 +253,7 @@ description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (140):
+# Scorers (141):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -332,6 +333,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_regex_count                   {"type": "json_path_regex_count", "path": "$.message", "pattern": "\\d+", "min": 2, "max": 3}  the regex matches a bounded number of times in the string at the JSON path
 #   json_path_not_regex_count               {"type": "json_path_not_regex_count", "path": "$.message", "pattern": "\\d+", "min": 2, "max": 3}  the regex matches a number of times outside the bounded range in the string at the JSON path
 #   json_path_substring_count               {"type": "json_path_substring_count", "path": "$.message", "substring": "step", "min": 2, "max": 3}  the literal substring occurs a bounded number of times in the string at the JSON path
+#   json_path_not_substring_count           {"type": "json_path_not_substring_count", "path": "$.message", "substring": "step", "min": 2, "max": 3}  the literal substring occurs a number of times outside the bounded range in the string at the JSON path
 #   not_contains_regex                      {"type": "not_contains_regex", "pattern": "^\\d+$"}  the output contains no match for the regex
 #   json_path_not_starts_with           {"type": "json_path_not_starts_with", "path": "$.message", "prefix": "Sorry"}  the string at the JSON path does not start with the prefix
 #   json_path_not_ends_with             {"type": "json_path_not_ends_with", "path": "$.message", "suffix": "etc."}  the string at the JSON path does not end with the suffix
@@ -2837,6 +2839,58 @@ is a scorer error. The same string scored the same way
 agrees with `count` on the bare string, partial credit
 included — that consistency check is pinned in the tests.
 
+The `json_path_not_substring_count` scorer is the
+outside-the-bounds counterpart of
+`json_path_substring_count`: where that scorer checks that a
+literal substring occurs at least `min` times and at most
+`max` times in a string at a path, this one checks that it
+does not — a message that must not name a term a set number
+of times, a summary that either barely mentions a phrase or
+leans on it heavily, a status field whose step count must
+come in under or over a band rather than inside it. It
+delegates to `not_count` on the extracted string, so
+occurrences are counted non-overlapping (`str.count`), like
+`json_path_substring_count` — `"aaa"` contains `"aa"` once,
+not twice — and the substring is literal, not a regex, so
+`"."` counts full stops, not any character. At least one
+bound is required, and a missing bound is unbounded on that
+side, so `{"min": 2}` passes only below two occurrences and
+`{"max": 1}` passes only above one, and a `min` of 0 always
+fails on a string value, because no occurrence count can
+fall below zero. The score is all-or-nothing, complementing
+`json_path_substring_count` on a string value: 1.0 when the
+occurrence count falls outside the band, 0.0 when it falls
+inside, where `json_path_substring_count` gives partial
+credit on the approach to the band. The `substring` must be
+a non-empty string, like `json_path_substring_count`, so a
+suite that passes a number where a substring belongs, or an
+empty substring (which `str.count` would count at every
+position), is a scorer error instead of silently matching
+the stringified value; it is checked before the output is
+parsed, like `json_path_substring_count`. It uses the same
+path language, so `$.message` and `items[0].title` both
+work, and the same failure modes: an output that is not
+valid JSON fails with a score of 0.0 rather than passing, a
+missing key or index fails the same way, and a value at the
+path that is not a string — a number, a bool, null, an
+object — fails too, because only a string has text to
+search, so a number `42` is not cleared of containing `"42"`
+a bounded number of times even though its string form
+would; on those inputs this is not a bare negation of
+`json_path_substring_count`, which also fails them. It
+accepts an optional `"ignore_case": true`, case-folding
+both the substring and the value like
+`json_path_substring_count`; the detail still names the
+substring as written in the spec. A missing `path`, a
+malformed path, a missing, empty, or non-string
+`substring`, a non-integer or negative bound, `min` above
+`max`, neither bound given, or a non-boolean `ignore_case`
+is a scorer error. On a string value the pass verdict
+negates `json_path_substring_count` on the same path,
+substring, and bounds, and the same string scored the same
+way agrees with `not_count` on the bare string — both
+consistency checks are pinned in the tests.
+
 The `json_path_not_starts_with` scorer is the not-starts-with
 counterpart of `json_path_starts_with`: where that scorer checks
 that a string at a path opens with a fixed lead-in,
@@ -4782,7 +4836,7 @@ consistency checks are pinned in the tests.
 
 The `exact` and `not_exact` scorers and the fourteen string scorers — `contains`, `contains_all`,
 `contains_any`, `not_contains`, `not_contains_all`, `not_contains_any`, `not_keyword_order`, `count`, `not_count`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `one_of`, `not_one_of` — and the
-`fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `not_regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, `not_regex_any`, `unique_words`, `not_unique_words`, `keyword_density`, `not_keyword_density`, `type_token_ratio`, `not_type_token_ratio`, `hapax_ratio`, `not_hapax_ratio`, `stopword_ratio`, `not_stopword_ratio`, `content_word_ratio`, `not_content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_not_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_contains_regex`, `json_path_not_contains_regex`, `json_path_regex_count`, `json_path_not_regex_count`, `json_path_substring_count`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, `contains_regex`, and `not_contains_regex` scorers all accept an optional `"ignore_case": true`
+`fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `not_regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, `not_regex_any`, `unique_words`, `not_unique_words`, `keyword_density`, `not_keyword_density`, `type_token_ratio`, `not_type_token_ratio`, `hapax_ratio`, `not_hapax_ratio`, `stopword_ratio`, `not_stopword_ratio`, `content_word_ratio`, `not_content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_not_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_contains_regex`, `json_path_not_contains_regex`, `json_path_regex_count`, `json_path_not_regex_count`, `json_path_substring_count`, `json_path_not_substring_count`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, `contains_regex`, and `not_contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
 `{"type": "exact", "expected": "Hello", "ignore_case": true}`.
 When set, the expected strings and the output are case-folded
@@ -7790,7 +7844,7 @@ make demo    # run both example suites through the CLI
   consistency checks against `count` on the bare string
   pinned in tests.~~
   (done in v1.74.0)
-- `json_path_not_substring_count` scorer: the
+- ~~`json_path_not_substring_count` scorer: the
   outside-the-bounds counterpart of
   `json_path_substring_count` — it checks that a literal
   substring occurs a number of times outside the bounded
@@ -7802,4 +7856,17 @@ make demo    # run both example suites through the CLI
   like `json_path_substring_count`, and negation
   consistency checks against
   `json_path_substring_count` and `not_count` on the bare
-  string pinned in tests.
+  string pinned in tests.~~
+  (done in v1.75.0)
+- `starts_with_any` scorer: the any-of counterpart of
+  `starts_with` — it checks that the output starts with at
+  least one of a list of prefixes (an answer that may open
+  with any of a few accepted lead-ins), with partial credit
+  like `starts_with` (the best prefix match fraction), an
+  empty list failing and an empty prefix passing like
+  `starts_with`, a missing, non-list, or non-string-entry
+  `prefixes` rejected like `contains_any` rejects
+  `substrings`, optional `"ignore_case"` like
+  `starts_with`, and consistency checks against
+  `starts_with` on a single prefix and `one_of`-style
+  openings pinned in tests.
