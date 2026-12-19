@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and twenty-six scorers: exact match, not-exact match, substring, contains-all,
+- One hundred and twenty-seven scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, not-unique-words, sentence count, not-sentence-count, keyword density, not-keyword-density, average sentence length, not-average sentence length, sentence length variance, not-sentence-length variance, average word length, not-average word length, word length variance, not-word-length variance, readability, not-readability, syllable count, not-syllable count, type-token ratio, not-type-token ratio, hapax ratio, not-hapax ratio, stopword ratio, not-stopword ratio, content word ratio, not-content-word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path not-numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
@@ -26,7 +26,8 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   not-sentence count, JSON-path average sentence
   length, JSON-path not-average sentence length, JSON-path sentence length variance, JSON-path
   not-sentence length variance, JSON-path average
-  word length, JSON-path not-average word length, JSON-path word length variance, JSON-path readability, JSON-path syllable count, JSON-path type-token ratio, JSON-path hapax ratio, JSON-path stopword ratio, JSON-path
+  word length, JSON-path not-average word length, JSON-path word length variance, JSON-path
+  not-word length variance, JSON-path readability, JSON-path syllable count, JSON-path type-token ratio, JSON-path hapax ratio, JSON-path stopword ratio, JSON-path
   content word ratio, JSON-path keyword density, JSON-path keyword order, JSON-path not-keyword-order, JSON-path contains-all, JSON-path not-contains-all, JSON-path contains-any, JSON-path not-contains-any, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON not-subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
   length range, not-length range,
   numeric range, not-numeric range, numeric tolerance, not-numeric tolerance, and a judge scorer that scores
@@ -192,6 +193,7 @@ detail; the run continues with the remaining cases.
 | `json_path_avg_word_length` | `{"path": "$.summary", "min": 4, "max": 8}` | the average word length in characters of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_not_avg_word_length` | `{"path": "$.summary", "min": 4, "max": 8}` | the average word length in characters of the string at the JSON path falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; invalid JSON, a missing path, or a non-string value fails) |
 | `json_path_word_length_variance` | `{"path": "$.summary", "min": 1, "max": 9}` | the word-length variance of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
+| `json_path_not_word_length_variance` | `{"path": "$.summary", "min": 1, "max": 9}` | the word-length variance of the string at the JSON path falls outside the bounded range (below `min` or above `max`; at least one of `min`/`max` required; all-or-nothing; invalid JSON, a missing path, or a non-string value fails) |
 | `json_path_readability` | `{"path": "$.summary", "min": 60, "max": 90}` | the Flesch reading ease of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required) |
 | `json_path_syllable_count` | `{"path": "$.summary", "min": 5, "max": 20}` | the string at the JSON path has a bounded number of syllables (at least one of `min`/`max` required) |
 | `json_path_type_token_ratio` | `{"path": "$.summary", "min": 0.5, "max": 0.9}` | the type-token ratio of the string at the JSON path falls in a bounded range (at least one of `min`/`max` required; optional `"ignore_case": true`) |
@@ -237,7 +239,7 @@ description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (126):
+# Scorers (127):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -291,6 +293,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_avg_word_length           {"type": "json_path_avg_word_length", "path": "$.summary", "min": 4, "max": 8}  the average word length in characters of the string at the JSON path falls in a bounded range
 #   json_path_not_avg_word_length       {"type": "json_path_not_avg_word_length", "path": "$.summary", "min": 4, "max": 8}  the average word length in characters of the string at the JSON path falls outside the bounded range
 #   json_path_word_length_variance      {"type": "json_path_word_length_variance", "path": "$.summary", "min": 1, "max": 9}  the word-length variance of the string at the JSON path falls in a bounded range
+#   json_path_not_word_length_variance  {"type": "json_path_not_word_length_variance", "path": "$.summary", "min": 1, "max": 9}  the word-length variance of the string at the JSON path falls outside the bounded range
 #   json_path_readability               {"type": "json_path_readability", "path": "$.summary", "min": 60, "max": 90}  the Flesch reading ease of the string at the JSON path falls in a bounded range
 #   json_path_syllable_count            {"type": "json_path_syllable_count", "path": "$.summary", "min": 5, "max": 20}  the string at the JSON path has a bounded number of syllables
 #   json_path_type_token_ratio          {"type": "json_path_type_token_ratio", "path": "$.summary", "min": 0.5, "max": 0.9}  the type-token ratio of the string at the JSON path falls in a bounded range
@@ -1641,6 +1644,61 @@ or negative bound, `min` above `max`, neither bound given, or a
 malformed path is a scorer error. The same string scored the same
 way agrees with `word_length_variance` on the bare string — that
 consistency check is pinned in the tests.
+
+The `json_path_not_word_length_variance` scorer is the
+outside-the-bounds counterpart of
+`json_path_word_length_variance`: where that scorer checks that a
+string at a path has word lengths that vary by a bounded amount,
+this one checks that it does not — a summary that must read
+either at a steady word length or with wide swings rather than
+settle into a middling spread, a reply that must fall under or
+over a variance band rather than inside it. The variance is
+measured the same way `json_path_word_length_variance` measures
+it: the population variance of the per-word character counts
+(the mean of the squared deviations from the mean length), like
+`word_length_variance`, so a single word always has a variance
+of 0 and words of 1 and 3 characters have a variance of 1.0.
+Words are the whitespace-separated tokens of the stripped value,
+counted the same way `word_count` counts words, and a word's
+length is its character count with punctuation attached, like
+`word_length_variance`, so `"hello,"` is 6 characters, not 5 —
+the tokenization is deliberately naive, it knows nothing about
+punctuation, the same limit `unique_words` has. It passes when
+the variance falls outside `[min, max]` — below `min` or above
+`max`; at least one bound is required, and a missing bound is
+unbounded on that side, so `{"min": 1}` passes only below that
+variance and `{"max": 9}` passes only above it, and bounds are
+non-negative numbers — a variance is a squared character count,
+so it can be fractional and is never negative. A `min` of 0 with
+no `max` always fails on a string value, because
+`json_path_word_length_variance` passes it for every variance:
+no variance can fall below zero. A value with no words has a
+variance of 0 for this check, so it passes only when that falls
+below a positive `min`, negating
+`json_path_word_length_variance` there too. It uses the same
+path language, so `$.summary` and `items[0].title` both work,
+and the same failure modes: an output that is not valid JSON
+fails with a score of 0.0 rather than passing, a missing key or
+index fails the same way, and a value at the path that is not a
+string — a number, a bool, null, an object — fails too, because
+only a string has words to measure, so a number `42` has no
+word-length variance even though its string form would be one
+word; on those inputs this is not a bare negation of
+`json_path_word_length_variance`, which also fails them. The
+score is all-or-nothing, complementing
+`json_path_word_length_variance` on a string value: 1.0 when the
+variance falls outside the band, 0.0 when it falls inside, where
+`json_path_word_length_variance` gives partial credit on the
+approach to the band. Case is irrelevant to counting word
+lengths, so there is no `"ignore_case"` option, like
+`json_path_word_length_variance`. A missing `path`, a malformed
+path, a non-numeric, non-finite, boolean, or negative bound,
+`min` above `max`, or neither bound given is a scorer error. On
+a string value the pass verdict negates
+`json_path_word_length_variance` on the same path and bounds,
+and the same string scored the same way agrees with
+`not_word_length_variance` on the bare string — both
+consistency checks are pinned in the tests.
 
 The `json_path_readability` scorer is the readability counterpart
 of `json_path`: where that scorer checks that the value at a path
@@ -6868,7 +6926,7 @@ make demo    # run both example suites through the CLI
   checks against `json_path_avg_word_length` on the bare
   string pinned in tests.~~
   (done in v1.60.0)
-- `json_path_not_word_length_variance` scorer: the
+- ~~`json_path_not_word_length_variance` scorer: the
   outside-the-bounds counterpart of
   `json_path_word_length_variance` — it checks that the
   word-length variance of the string at a JSON path falls
@@ -6882,4 +6940,19 @@ make demo    # run both example suites through the CLI
   `json_path_word_length_variance`, and negation
   consistency checks against
   `json_path_word_length_variance` on the bare string
-  pinned in tests.
+  pinned in tests.~~
+  (done in v1.61.0)
+- `json_path_not_readability` scorer: the
+  outside-the-bounds counterpart of
+  `json_path_readability` — it checks that the Flesch
+  reading ease of the string at a JSON path falls
+  outside the bounded range (below `min` or above
+  `max`), all-or-nothing scoring complementing
+  `json_path_readability` (where that scorer gives
+  partial credit on the approach to the band), with a
+  missing path, invalid JSON, a non-string value, a
+  non-finite bound, `min` above `max`, or neither bound
+  given rejected or failing like
+  `json_path_readability`, and negation consistency
+  checks against `json_path_readability` on the bare
+  string pinned in tests.
