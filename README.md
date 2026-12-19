@@ -15,7 +15,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and forty scorers: exact match, not-exact match, substring, contains-all,
+- One hundred and forty-two scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, not-unique-words, sentence count, not-sentence-count, keyword density, not-keyword-density, average sentence length, not-average sentence length, sentence length variance, not-sentence-length variance, average word length, not-average word length, word length variance, not-word-length variance, readability, not-readability, syllable count, not-syllable count, type-token ratio, not-type-token ratio, hapax ratio, not-hapax ratio, stopword ratio, not-stopword ratio, content word ratio, not-content-word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, not-contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
   not-exact value, JSON-path numeric range, JSON-path not-numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path
@@ -28,7 +28,7 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
   not-sentence length variance, JSON-path average
   word length, JSON-path not-average word length, JSON-path word length variance, JSON-path
   not-word length variance, JSON-path readability, JSON-path not-readability, JSON-path syllable count, JSON-path not-syllable count, JSON-path type-token ratio, JSON-path not-type-token ratio, JSON-path hapax ratio, JSON-path not-hapax ratio, JSON-path stopword ratio, JSON-path not-stopword ratio, JSON-path
-  content word ratio, JSON-path not-content-word ratio, JSON-path keyword density, JSON-path not-keyword-density, JSON-path keyword order, JSON-path not-keyword-order, JSON-path contains-all, JSON-path not-contains-all, JSON-path contains-any, JSON-path not-contains-any, JSON-path contains-regex, JSON-path not-contains-regex, JSON-path regex-count, JSON-path not-regex-count, JSON-path substring-count, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON not-subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, ends with, not-ends-with, one of, not-one-of,
+  content word ratio, JSON-path not-content-word ratio, JSON-path keyword density, JSON-path not-keyword-density, JSON-path keyword order, JSON-path not-keyword-order, JSON-path contains-all, JSON-path not-contains-all, JSON-path contains-any, JSON-path not-contains-any, JSON-path contains-regex, JSON-path not-contains-regex, JSON-path regex-count, JSON-path not-regex-count, JSON-path substring-count, JSON-path not-starts-with, JSON-path not-ends-with, JSON-path not-fuzzy, JSON-path not-levenshtein, JSON subset, JSON not-subset, JSON equality, JSON not-equality, fuzzy similarity, not-fuzzy similarity, levenshtein similarity, not-levenshtein similarity, starts with, not-starts-with, starts-with-any, ends with, not-ends-with, one of, not-one-of,
   length range, not-length range,
   numeric range, not-numeric range, numeric tolerance, not-numeric tolerance, and a judge scorer that scores
   free-form output against a rubric with a pluggable judge (a
@@ -235,6 +235,7 @@ detail; the run continues with the remaining cases.
 | `not_levenshtein` | `{"expected": "hello world", "threshold": 0.8}` | the output is not close to the expected string by edit distance (similarity `1 - distance / max_len` below `threshold`, default 0.8; score complements `levenshtein`; optional `"ignore_case": true` for a case-insensitive comparison) |
 | `starts_with` | `{"prefix": "The answer is"}` | the output starts with the prefix (surrounding whitespace ignored; optional `"ignore_case": true`) |
 | `not_starts_with` | `{"prefix": "Sorry"}` | the output does not start with the prefix (surrounding whitespace ignored; score complements `starts_with`; an empty prefix fails; optional `"ignore_case": true`) |
+| `starts_with_any` | `{"prefixes": ["The answer is", "Answer:"]}` | the output starts with at least one listed prefix (surrounding whitespace ignored; partial credit is the best prefix match fraction; an empty list fails, an empty prefix passes; optional `"ignore_case": true`) |
 | `ends_with` | `{"suffix": "is 42"}` | the output ends with the suffix (surrounding whitespace ignored; optional `"ignore_case": true`) |
 | `not_ends_with` | `{"suffix": "etc."}` | the output does not end with the suffix (surrounding whitespace ignored; score complements `ends_with`; an empty suffix fails; optional `"ignore_case": true`) |
 | `one_of` | `{"values": ["yes", "no", "maybe"]}` | the output equals one of the listed values (surrounding whitespace ignored; optional `"ignore_case": true`) |
@@ -248,12 +249,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and twenty-one with an example spec and a one-line
+prints all one hundred and forty-two with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (141):
+# Scorers (142):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -342,6 +343,7 @@ python -m agent_evals.cli --list-scorers
 #   not_fuzzy                           {"type": "not_fuzzy", "expected": "hello world", "threshold": 0.8}  the output is not similar to the expected string
 #   not_levenshtein                     {"type": "not_levenshtein", "expected": "hello world", "threshold": 0.8}  the output is not close to the expected string by edit distance
 #   not_starts_with                     {"type": "not_starts_with", "prefix": "Sorry"}  the output does not start with the prefix
+#   starts_with_any                {"type": "starts_with_any", "prefixes": ["The answer is", "Answer:"]}  the output starts with at least one listed prefix
 #   not_ends_with                       {"type": "not_ends_with", "suffix": "etc."}  the output does not end with the suffix
 #   not_one_of                          {"type": "not_one_of", "values": ["failed", "error"]}  the output equals none of the listed values
 #   keyword_order                       {"type": "keyword_order", "keywords": ["step", "verify", "done"]}  the output contains the keywords in the given order
@@ -3247,6 +3249,37 @@ against the string at a JSON path it agrees with
 `json_path_not_starts_with` the same way — both consistency
 checks are pinned in the tests.
 
+The `starts_with_any` scorer is the any-of counterpart of
+`starts_with`: where that scorer checks that the whole output
+opens with one fixed lead-in, `starts_with_any` checks that it
+opens with any of a few accepted lead-ins — an answer that may
+begin "The answer is" or "Answer:", a greeting that may open
+"Hello" or "Hi", a status line that may lead with "ok:" or
+"done:". It delegates to `starts_with` for each prefix, so
+surrounding whitespace is ignored on both sides, like
+`starts_with`, and an empty (or whitespace-only) prefix in the
+list passes vacuously, because every string starts with it.
+An empty `prefixes` list fails, because no listed prefix can
+match, like `contains_any` on an empty list. It gives partial
+credit like `starts_with`: the score is the best prefix match
+fraction, the largest fraction of a listed prefix the output
+matches from the start, so an output that nearly opens with
+one of the accepted lead-ins still earns part of its weight,
+and a case only counts as passed when some prefix matches in
+full. It accepts an optional `"ignore_case": true`,
+case-folding both the prefixes and the output like
+`starts_with`; the detail still shows the prefixes as written
+in the spec. A missing or non-list `prefixes`, a non-string
+entry, or a non-boolean `ignore_case` is a scorer error, so a
+suite that passes a number where a prefix belongs is rejected
+instead of silently matching its string form. On a single
+prefix it agrees with `starts_with`, verdict and
+partial-credit score, and where the whole output equals a
+listed prefix it also agrees with `one_of` on the same list,
+while an output that merely opens with a listed prefix passes
+here and fails `one_of` — both consistency checks are pinned
+in the tests.
+
 The `ends_with` scorer is the mirror of `starts_with`, for output
 that must close with a fixed sign-off — an answer that has to end
 with "is 42", a JSON blob that has to end with `}`, a closing line
@@ -4834,8 +4867,8 @@ single-value `not_one_of`, and a literal anchored
 single-pattern `not_regex` agrees the same way — those
 consistency checks are pinned in the tests.
 
-The `exact` and `not_exact` scorers and the fourteen string scorers — `contains`, `contains_all`,
-`contains_any`, `not_contains`, `not_contains_all`, `not_contains_any`, `not_keyword_order`, `count`, `not_count`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `one_of`, `not_one_of` — and the
+The `exact` and `not_exact` scorers and the fifteen string scorers — `contains`, `contains_all`,
+`contains_any`, `not_contains`, `not_contains_all`, `not_contains_any`, `not_keyword_order`, `count`, `not_count`, `starts_with`, `not_starts_with`, `starts_with_any`, `ends_with`, `not_ends_with`, `one_of`, `not_one_of` — and the
 `fuzzy`, `not_fuzzy`, `levenshtein`, `not_levenshtein`, `regex`, `regex_count`, `not_regex_count`, `regex_any`, `regex_all`, `not_regex`, `not_regex_all`, `not_regex_any`, `unique_words`, `not_unique_words`, `keyword_density`, `not_keyword_density`, `type_token_ratio`, `not_type_token_ratio`, `hapax_ratio`, `not_hapax_ratio`, `stopword_ratio`, `not_stopword_ratio`, `content_word_ratio`, `not_content_word_ratio`, `json_path_not_regex_all`, `json_path_not_regex_any`, `json_path_keyword_order`, `json_path_not_keyword_order`, `json_path_contains_all`, `json_path_not_contains_all`, `json_path_contains_any`, `json_path_not_contains_any`, `json_path_contains_regex`, `json_path_not_contains_regex`, `json_path_regex_count`, `json_path_not_regex_count`, `json_path_substring_count`, `json_path_not_substring_count`, `json_path_not_starts_with`, `json_path_not_ends_with`, `json_path_not_fuzzy`, `json_path_not_levenshtein`, `contains_regex`, and `not_contains_regex` scorers all accept an optional `"ignore_case": true`
 in the spec, e.g.
 `{"type": "exact", "expected": "Hello", "ignore_case": true}`.
@@ -7858,7 +7891,7 @@ make demo    # run both example suites through the CLI
   `json_path_substring_count` and `not_count` on the bare
   string pinned in tests.~~
   (done in v1.75.0)
-- `starts_with_any` scorer: the any-of counterpart of
+- ~~`starts_with_any` scorer: the any-of counterpart of
   `starts_with` — it checks that the output starts with at
   least one of a list of prefixes (an answer that may open
   with any of a few accepted lead-ins), with partial credit
@@ -7869,4 +7902,17 @@ make demo    # run both example suites through the CLI
   `substrings`, optional `"ignore_case"` like
   `starts_with`, and consistency checks against
   `starts_with` on a single prefix and `one_of`-style
-  openings pinned in tests.
+  openings pinned in tests.~~
+  (done in v1.76.0)
+- `ends_with_any` scorer: the any-of counterpart of
+  `ends_with` and the mirror of `starts_with_any` — it
+  checks that the output ends with at least one of a list
+  of suffixes (an answer that may close with any of a few
+  accepted sign-offs), with partial credit like `ends_with`
+  (the best suffix match fraction), an empty list failing
+  and an empty suffix passing like `ends_with`, a missing,
+  non-list, or non-string-entry `suffixes` rejected like
+  `starts_with_any` rejects `prefixes`, optional
+  `"ignore_case"` like `ends_with`, and consistency checks
+  against `ends_with` on a single suffix and `one_of`-style
+  closings pinned in tests.
