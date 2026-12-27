@@ -72,6 +72,8 @@ Design
       {"type": "json_path_not_exists", "path": "$.result.error"}
       {"type": "json_path_type", "path": "$.result.total",
        "expected_type": "int"}
+      {"type": "json_path_not_type", "path": "$.result.total",
+       "expected_type": "str"}
       {"type": "json_path_count", "path": "$.items", "min": 2, "max": 5}
       {"type": "json_path_not_count", "path": "$.items", "min": 2, "max": 5}
       {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}
@@ -232,7 +234,8 @@ _TYPE_NAMES = {
     "number": (int, float),
 }
 
-# Type names ``json_path_type`` accepts: the ``json_schema`` names
+# Type names ``json_path_type`` / ``json_path_not_type``
+# accept: the ``json_schema`` names
 # minus ``number`` (a path check names one concrete type, so an int
 # field and a float field stay distinct), plus ``null`` for an
 # explicitly-null field.
@@ -5507,6 +5510,76 @@ def score_json_path_type(
     return (
         False,
         f"expected {path} to be {expected_type}, got {actual}",
+        0.0,
+    )
+
+
+def score_json_path_not_type(
+    output: str, path: str, expected_type: Any
+) -> tuple:
+    """Pass when the value at ``path`` in the output JSON does not
+    have the named type.
+
+    The not-type counterpart of ``score_json_path_type``: where
+    that scorer checks that a field has a named type, this one
+    checks that it does not — a ``result.total`` that must not
+    come back as a numeric string, an ``error`` field that must
+    not be null on failure, an ``items`` field that must not
+    collapse to a bare object. ``expected_type`` names the
+    forbidden type and takes the same names ``json_path_type``
+    does — ``"str"``, ``"int"``, ``"float"``, ``"bool"``,
+    ``"list"``, ``"dict"``, or ``"null"`` — with the same
+    distinctions: ``bool`` is never ``int`` or ``float``, so
+    ``true`` passes a not-``"int"`` check, and ``42`` passes a
+    not-``"float"`` check while ``42.0`` fails a not-``"float"``
+    one. Only an explicitly null value is ``"null"``, so ``0``,
+    ``false``, and ``""`` all pass a not-``"null"`` check. The
+    path is the same dotted language ``json_path`` uses
+    (optional ``$`` prefix, ``[n]`` array indices), so
+    ``$.result.total`` and ``items[0].name`` both work, and the
+    root path ``$`` checks the whole document. An output that
+    is not valid JSON fails with a score of 0.0 rather than
+    passing — unparseable output is not evidence the forbidden
+    type is absent — and a missing key or index fails the same
+    way, because an absent field has no type to clear, so this
+    is not a bare negation of ``json_path_type`` on those
+    inputs. A missing ``path``, a malformed path, or a missing,
+    non-string, or unknown ``expected_type`` is a scorer error,
+    checked before the output is read, like ``json_path_type``.
+    The score is all-or-nothing, like ``json_path_type``: 1.0
+    when the value has some other type, 0.0 otherwise, so on a
+    present value the verdict negates ``json_path_type`` and
+    the score complements it — that consistency check is
+    pinned in the tests.
+    """
+    if (
+        not isinstance(expected_type, str)
+        or expected_type not in _JSON_PATH_TYPE_NAMES
+    ):
+        raise ValueError(
+            "json_path_not_type scorer requires 'expected_type' to be "
+            "one of 'str', 'int', 'float', 'bool', 'list', 'dict', "
+            f"'null', got {expected_type!r}"
+        )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if extracted is None:
+        actual = "null"
+    elif isinstance(extracted, bool):
+        actual = "bool"
+    else:
+        actual = type(extracted).__name__
+    if actual != expected_type:
+        return True, f"{path} is {actual}, not {expected_type}", 1.0
+    return (
+        False,
+        f"expected {path} not to be {expected_type}, got {actual}",
         0.0,
     )
 
@@ -11365,6 +11438,8 @@ SCORER_TYPES = (
      "the value at the JSON path does not exist"),
     ("json_path_type", {"path": "$.result.total", "expected_type": "int"},
      "the value at the JSON path has the expected type"),
+    ("json_path_not_type", {"path": "$.result.total", "expected_type": "str"},
+     "the value at the JSON path does not have the named type"),
     ("json_path_regex", {"path": "$.result.id", "pattern": r"^USR-\d+$"},
      "the string at the JSON path matches the regex"),
     ("json_path_not_regex", {"path": "$.message", "patterns": [r"error", r"fail"]},
@@ -12474,6 +12549,18 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
                 "json_path_type scorer requires an 'expected_type'"
             )
         return score_json_path_type(
+            output,
+            str(spec["path"]),
+            spec["expected_type"],
+        )
+    if kind == "json_path_not_type":
+        if "path" not in spec:
+            raise ValueError("json_path_not_type scorer requires a 'path'")
+        if "expected_type" not in spec:
+            raise ValueError(
+                "json_path_not_type scorer requires an 'expected_type'"
+            )
+        return score_json_path_not_type(
             output,
             str(spec["path"]),
             spec["expected_type"],

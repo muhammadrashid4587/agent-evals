@@ -15,10 +15,10 @@ Cases may also carry `tags`, so `--tag smoke` runs only the smoke cases.
 ## What it is
 
 - A small runner for evaluating an agent callable against a suite of cases.
-- One hundred and fifty scorers: exact match, not-exact match, substring, contains-all,
+- One hundred and fifty-one scorers: exact match, not-exact match, substring, contains-all,
   contains-any, keyword order, not-keyword-order, not-contains, not-contains-all, not-contains-any, count, not-count, word count, not-word-count, unique words, not-unique-words, sentence count, not-sentence-count, keyword density, not-keyword-density, average sentence length, not-average sentence length, sentence length variance, not-sentence-length variance, average word length, not-average word length, word length variance, not-word-length variance, readability, not-readability, syllable count, not-syllable count, type-token ratio, not-type-token ratio, hapax ratio, not-hapax ratio, stopword ratio, not-stopword ratio, content word ratio, not-content-word ratio, regex, regex-any, regex-all, not-regex, not-regex-all, not-regex-any, regex-count, not-regex-count,
   contains-regex, not-contains-regex, JSON-schema shape, JSON not-schema shape, JSON-path value, JSON-path
-  not-exact value, JSON-path numeric range, JSON-path not-numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path type, JSON-path
+  not-exact value, JSON-path numeric range, JSON-path not-numeric range, JSON-path count, JSON-path not-count, JSON-path length, JSON-path not-length, JSON-path existence, JSON-path not-existence, JSON-path type, JSON-path not-type, JSON-path
   regex, JSON-path not-regex, JSON-path substring, JSON-path not-contains, JSON-path regex-any, JSON-path
   regex-all, JSON-path not-regex-all, JSON-path not-regex-any, JSON-path one-of, JSON-path not-one-of, JSON-path
   starts-with, JSON-path starts-with-any, JSON-path ends-with, JSON-path fuzzy similarity, JSON-path levenshtein similarity, JSON-path word count, JSON-path not-word count, JSON-path
@@ -168,6 +168,7 @@ detail; the run continues with the remaining cases.
 | `json_path_exists` | `{"path": "$.result.id"}` | the value at the JSON path exists (optional `"non_null": true` requires it not be null) |
 | `json_path_not_exists` | `{"path": "$.result.error"}` | the value at the JSON path does not exist (a present `null` still counts as present; invalid JSON fails) |
 | `json_path_type` | `{"path": "$.result.total", "expected_type": "int"}` | the value at the JSON path has the expected type (`"str"`, `"int"`, `"float"`, `"bool"`, `"list"`, `"dict"`, or `"null"`; `bool` is never an `int`, `42` is not a `float`; invalid JSON or a missing path fails, an unknown type name is a scorer error) |
+| `json_path_not_type` | `{"path": "$.result.total", "expected_type": "str"}` | the value at the JSON path does not have the named type (`"str"`, `"int"`, `"float"`, `"bool"`, `"list"`, `"dict"`, or `"null"`; `bool` is never an `int`, `42` is not a `float`; invalid JSON or a missing path fails rather than passing, an unknown type name is a scorer error) |
 | `json_path_regex` | `{"path": "$.result.id", "pattern": "^USR-\\d+$"}` | the string at the JSON path matches the regex (optional `"ignore_case": true`) |
 | `json_path_not_regex` | `{"path": "$.message", "patterns": ["error", "fail"]}` | the string at the JSON path matches none of the listed regexes (empty list passes; partial credit is the fraction not matched; optional `"ignore_case": true`) |
 | `json_path_contains` | `{"path": "$.message", "substring": "hello"}` | the string at the JSON path contains the substring (optional `"ignore_case": true`) |
@@ -257,12 +258,12 @@ detail; the run continues with the remaining cases.
 | `judge` | `{"judge": "stub", "rubric": {"criteria": [...]}}` | a judge scores the output against the rubric (see below) |
 
 To see every scorer without opening this file, `--list-scorers`
-prints all one hundred and fifty with an example spec and a one-line
+prints all one hundred and fifty-one with an example spec and a one-line
 description, and exits without a suite or an agent:
 
 ```bash
 python -m agent_evals.cli --list-scorers
-# Scorers (150):
+# Scorers (151):
 #   exact                               {"type": "exact", "expected": "19"}  output equals the expected string
 #   not_exact                           {"type": "not_exact", "expected": "failed"}  output does not equal the expected string
 #   json_path_not_exact                 {"type": "json_path_not_exact", "path": "$.result.status", "expected": "failed"}  the value at the JSON path does not equal the expected value
@@ -290,6 +291,7 @@ python -m agent_evals.cli --list-scorers
 #   json_path_exists                    {"type": "json_path_exists", "path": "$.result.id"}  the value at the JSON path exists
 #   json_path_not_exists                {"type": "json_path_not_exists", "path": "$.result.error"}  the value at the JSON path does not exist
 #   json_path_type                          {"type": "json_path_type", "path": "$.result.total", "expected_type": "int"}  the value at the JSON path has the expected type
+#   json_path_not_type                     {"type": "json_path_not_type", "path": "$.result.total", "expected_type": "str"}  the value at the JSON path does not have the named type
 #   json_path_regex                     {"type": "json_path_regex", "path": "$.result.id", "pattern": "^USR-\\d+$"}  the string at the JSON path matches the regex
 #   json_path_not_regex                 {"type": "json_path_not_regex", "path": "$.message", "patterns": ["error", "fail"]}  the string at the JSON path matches none of the listed regexes
 #   json_path_contains                  {"type": "json_path_contains", "path": "$.message", "substring": "hello"}  the string at the JSON path contains the substring
@@ -711,6 +713,37 @@ is all-or-nothing, like `json_path_exists`: 1.0 on a pass, 0.0
 on a fail. On a single field it agrees with `json_schema`
 given that field's type name, for every name the two share —
 that consistency check is pinned in the tests.
+
+
+The `json_path_not_type` scorer is the not-type counterpart
+of `json_path_type`: where that scorer checks that a field
+has a named type, this one checks that it does not — a
+`result.total` that must not come back as a numeric string,
+an `error` field that must not be null on failure, an
+`items` field that must not collapse to a bare object. The
+`expected_type` names the forbidden type and takes the same
+names `json_path_type` does — `"str"`, `"int"`, `"float"`,
+`"bool"`, `"list"`, `"dict"`, or `"null"` — with the same
+distinctions: `bool` is never `int` or `float`, so `true`
+passes a not-`"int"` check, and `42` passes a not-`"float"`
+check while `42.0` fails one. Only an explicitly null value
+is `"null"`, so `0`, `false`, and `""` all pass a
+not-`"null"` check. It uses the same path language, so
+`$.result.total` and `items[0].name` both work, and the root
+path `$` checks the whole document. An output that is not
+valid JSON fails with a score of 0.0 rather than passing —
+unparseable output is not evidence the forbidden type is
+absent — and a missing key or index fails the same way,
+because an absent field has no type to clear, so this is not
+a bare negation of `json_path_type` on those inputs. A
+missing `path`, a malformed path, or a missing, non-string,
+or unknown `expected_type` is a scorer error, checked before
+the output is read, like `json_path_type`. The score is
+all-or-nothing, like `json_path_type`: 1.0 when the value
+has some other type, 0.0 otherwise, so on a present value
+the verdict negates `json_path_type` and the score
+complements it — that consistency check is pinned in the
+tests.
 
 The `json_path_regex` scorer is the regex counterpart of
 `json_path`: where that scorer checks that the value at a path
@@ -8306,11 +8339,20 @@ make demo    # run both example suites through the CLI
   checks against `json_schema` on a single field pinned
   in tests.~~
   (done in v1.84.0)
-- `json_path_not_type` scorer: the not-type counterpart
+- ~~`json_path_not_type` scorer: the not-type counterpart
   of `json_path_type` — it checks that the value at a
   JSON path does not have a named type, with the score
   complementing `json_path_type` on a present value, a
   missing path and invalid JSON failing rather than
   passing, an unknown type name rejected like
   `json_path_type`, and consistency checks against
-  `json_path_type` pinned in tests.
+  `json_path_type` pinned in tests.~~
+  (done in v1.85.0)
+- `json_path_type_any` scorer: checks that the value at a
+  JSON path has one of a list of named types (for a field
+  that may legitimately be an `int` or a `float`, or a
+  `str` or `null`), with an empty list failing, a missing
+  path and invalid JSON failing, unknown or non-string
+  type names rejected like `json_path_type`, and
+  consistency checks against `json_path_type` for a
+  single-name list pinned in tests.
