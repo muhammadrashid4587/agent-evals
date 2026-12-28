@@ -13298,6 +13298,188 @@ class TestJsonPathNotTypeScorer(unittest.TestCase):
             self.assertEqual(negated[2], 0.0, output)
             self.assertEqual(plain[2], 0.0, output)
 
+
+class TestJsonPathTypeAnyScorer(unittest.TestCase):
+    def _score(self, output, expected_types, path="$.v"):
+        return score_case(
+            _case(
+                {
+                    "type": "json_path_type_any",
+                    "path": path,
+                    "expected_types": expected_types,
+                }
+            ),
+            output,
+        )
+
+    def test_any_listed_type_passes(self):
+        for output, expected_types, actual in (
+            ('{"v": 42}', ["int", "float"], "int"),
+            ('{"v": 42.0}', ["int", "float"], "float"),
+            ('{"v": "oops"}', ["str", "null"], "str"),
+            ('{"v": null}', ["str", "null"], "null"),
+            ('{"v": [1, 2]}', ["list", "dict"], "list"),
+            ('{"v": {"a": 1}}', ["list", "dict"], "dict"),
+            ('{"v": true}', ["bool", "null"], "bool"),
+        ):
+            ok, detail, score = self._score(output, expected_types)
+            self.assertTrue(ok, (output, expected_types))
+            self.assertIn("$.v", detail)
+            self.assertIn(actual, detail)
+            self.assertEqual(score, 1.0, (output, expected_types))
+
+    def test_unlisted_type_fails_with_actual_type(self):
+        ok, detail, score = self._score('{"v": "42"}', ["int", "float"])
+        self.assertFalse(ok)
+        self.assertIn("expected $.v to be one of int, float", detail)
+        self.assertIn("got str", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_list_fails(self):
+        # No listed type can match, like starts_with_any.
+        for output in ('{"v": 42}', '{"v": null}'):
+            ok, detail, score = self._score(output, [])
+            self.assertFalse(ok, output)
+            self.assertIn("no listed types", detail)
+            self.assertEqual(score, 0.0, output)
+
+    def test_bool_is_not_int_or_float(self):
+        # bool is a subclass of int in Python, but a JSON true
+        # matches only "bool", like json_path_type.
+        ok, detail, score = self._score(
+            '{"v": true}', ["int", "float"]
+        )
+        self.assertFalse(ok)
+        self.assertIn("got bool", detail)
+        self.assertEqual(score, 0.0)
+        ok, _, _ = self._score('{"v": 1}', ["bool", "str"])
+        self.assertFalse(ok)
+
+    def test_int_and_float_are_distinct(self):
+        ok, detail, _ = self._score('{"v": 42}', ["float", "str"])
+        self.assertFalse(ok)
+        self.assertIn("got int", detail)
+        ok, detail, _ = self._score('{"v": 42.0}', ["int", "str"])
+        self.assertFalse(ok)
+        self.assertIn("got float", detail)
+
+    def test_null_only_matches_explicit_null(self):
+        for output in ('{"v": 0}', '{"v": false}', '{"v": ""}'):
+            ok, _, score = self._score(output, ["null"])
+            self.assertFalse(ok, output)
+            self.assertEqual(score, 0.0, output)
+
+    def test_missing_path_fails_even_for_null(self):
+        # An absent field has no type, so it matches no listed
+        # name, not even "null".
+        ok, detail, score = self._score(
+            '{"other": 1}', ["str", "null"]
+        )
+        self.assertFalse(ok)
+        self.assertIn("no key", detail)
+        self.assertEqual(score, 0.0)
+        ok, _, score = self._score(
+            '{"items": [1]}', ["int"], "$.items[3]"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_bare_path_array_index_and_root(self):
+        ok, _, score = self._score(
+            '{"results": [{"total": 42.0}]}',
+            ["int", "float"],
+            "results[0].total",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, _ = self._score('{"a": 1}', ["list", "dict"], "$")
+        self.assertTrue(ok)
+        ok, _, _ = self._score('[1, 2]', ["list", "dict"], "$")
+        self.assertTrue(ok)
+        ok, _, _ = self._score('"hi"', ["list", "dict"], "$")
+        self.assertFalse(ok)
+
+    def test_invalid_json_fails(self):
+        ok, detail, score = self._score("{not json", ["int", "float"])
+        self.assertFalse(ok)
+        self.assertIn("not valid JSON", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_unknown_type_name_raises(self):
+        # "number" is a json_schema name but not a
+        # json_path_type name, wherever it sits in the list.
+        for bad in ("number", "string", "integer", "object", ""):
+            with self.assertRaises(ValueError, msg=bad):
+                self._score('{"v": 42}', ["int", bad])
+
+    def test_non_string_entry_raises(self):
+        for bad in (42, None, True, ["int"]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self._score('{"v": 42}', ["int", bad])
+
+    def test_unknown_type_raises_before_output_is_read(self):
+        with self.assertRaises(ValueError):
+            self._score("{not json", ["number"])
+
+    def test_missing_or_non_list_expected_types_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case({"type": "json_path_type_any", "path": "$.v"}),
+                '{"v": 42}',
+            )
+        for bad in ("int", 42, None, {"int": True}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self._score('{"v": 42}', bad)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {
+                        "type": "json_path_type_any",
+                        "expected_types": ["int"],
+                    }
+                ),
+                '{"v": 42}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            self._score('{"a": {}}', ["int"], "$.a..b")
+
+    def test_agrees_with_json_path_type_on_single_name(self):
+        for output in (
+            '{"v": "hello"}',
+            '{"v": 42}',
+            '{"v": 42.0}',
+            '{"v": true}',
+            '{"v": [1]}',
+            '{"v": {"a": 1}}',
+            '{"v": null}',
+            '{"other": 1}',
+            "{not json",
+        ):
+            for name in (
+                "str", "int", "float", "bool", "list", "dict", "null"
+            ):
+                by_any = self._score(output, [name])
+                plain = score_case(
+                    _case(
+                        {
+                            "type": "json_path_type",
+                            "path": "$.v",
+                            "expected_type": name,
+                        }
+                    ),
+                    output,
+                )
+                self.assertEqual(
+                    by_any[0], plain[0], (output, name)
+                )
+                self.assertEqual(
+                    by_any[2], plain[2], (output, name)
+                )
+
 class TestJsonPathRegexScorer(unittest.TestCase):
     def test_match_passes(self):
         ok, detail, score = score_case(
