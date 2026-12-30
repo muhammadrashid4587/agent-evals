@@ -13723,6 +13723,179 @@ class TestJsonPathNotTypeAnyScorer(unittest.TestCase):
             self.assertEqual(plain[2], 0.0, output)
 
 
+class TestJsonPathKeysAllScorer(unittest.TestCase):
+    def _score(self, output, keys, path="$.result"):
+        return score_case(
+            _case(
+                {
+                    "type": "json_path_keys_all",
+                    "path": path,
+                    "keys": keys,
+                }
+            ),
+            output,
+        )
+
+    def test_all_keys_present_passes(self):
+        ok, detail, score = self._score(
+            '{"result": {"id": 7, "status": "ok", "total": 42}}',
+            ["id", "status", "total"],
+        )
+        self.assertTrue(ok)
+        self.assertIn("$.result has all keys", detail)
+        self.assertIn("'status'", detail)
+        self.assertEqual(score, 1.0)
+
+    def test_extra_keys_are_fine(self):
+        ok, _, score = self._score(
+            '{"result": {"id": 7, "status": "ok", "debug": true}}',
+            ["id", "status"],
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_falsy_and_null_values_count_as_present(self):
+        # Presence is not truthiness, like json_path_exists.
+        ok, _, score = self._score(
+            '{"result": {"a": null, "b": 0, "c": false, "d": ""}}',
+            ["a", "b", "c", "d"],
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+
+    def test_missing_keys_fail_with_partial_credit(self):
+        ok, detail, score = self._score(
+            '{"result": {"id": 7, "total": 42}}',
+            ["id", "status", "total"],
+        )
+        self.assertFalse(ok)
+        self.assertIn("$.result missing keys: 'status'", detail)
+        self.assertAlmostEqual(score, 2 / 3)
+        ok, detail, score = self._score(
+            '{"result": {}}', ["id", "status"]
+        )
+        self.assertFalse(ok)
+        self.assertIn("'id', 'status'", detail)
+        self.assertEqual(score, 0.0)
+
+    def test_empty_list_passes_on_present_object(self):
+        for output in ('{"result": {"id": 7}}', '{"result": {}}'):
+            ok, detail, score = self._score(output, [])
+            self.assertTrue(ok, output)
+            self.assertIn("no listed keys", detail)
+            self.assertEqual(score, 1.0, output)
+
+    def test_non_object_value_fails(self):
+        for output, actual in (
+            ('{"result": [1, 2]}', "list"),
+            ('{"result": "ok"}', "str"),
+            ('{"result": 42}', "int"),
+            ('{"result": 42.0}', "float"),
+            ('{"result": true}', "bool"),
+            ('{"result": null}', "null"),
+        ):
+            for keys in (["id"], []):
+                ok, detail, score = self._score(output, keys)
+                self.assertFalse(ok, (output, keys))
+                self.assertIn(
+                    "expected $.result to be an object", detail
+                )
+                self.assertIn(f"got {actual}", detail)
+                self.assertEqual(score, 0.0, (output, keys))
+
+    def test_missing_path_fails(self):
+        for keys in (["id"], []):
+            ok, detail, score = self._score('{"other": {}}', keys)
+            self.assertFalse(ok, keys)
+            self.assertIn("no key", detail)
+            self.assertEqual(score, 0.0, keys)
+        ok, _, score = self._score(
+            '{"results": [{"id": 1}]}', ["id"], "$.results[3]"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.0)
+
+    def test_bare_path_array_index_and_root(self):
+        ok, _, score = self._score(
+            '{"results": [{"id": 1, "status": "ok"}]}',
+            ["id", "status"],
+            "results[0]",
+        )
+        self.assertTrue(ok)
+        self.assertEqual(score, 1.0)
+        ok, _, _ = self._score(
+            '{"id": 1, "status": "ok"}', ["id", "status"], "$"
+        )
+        self.assertTrue(ok)
+        ok, _, score = self._score(
+            '{"id": 1}', ["id", "status"], "$"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(score, 0.5)
+
+    def test_invalid_json_fails(self):
+        for keys in (["id"], []):
+            ok, detail, score = self._score("{not json", keys)
+            self.assertFalse(ok, keys)
+            self.assertIn("not valid JSON", detail)
+            self.assertEqual(score, 0.0, keys)
+
+    def test_non_string_entry_raises(self):
+        for bad in (42, None, True, ["id"]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self._score('{"result": {"id": 1}}', ["id", bad])
+
+    def test_non_string_entry_raises_before_output_is_read(self):
+        with self.assertRaises(ValueError):
+            self._score("{not json", [42])
+
+    def test_missing_or_non_list_keys_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_keys_all", "path": "$.result"}
+                ),
+                '{"result": {"id": 1}}',
+            )
+        for bad in ("id", 42, None, {"id": True}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self._score('{"result": {"id": 1}}', bad)
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(ValueError):
+            score_case(
+                _case(
+                    {"type": "json_path_keys_all", "keys": ["id"]}
+                ),
+                '{"result": {"id": 1}}',
+            )
+
+    def test_malformed_path_raises(self):
+        with self.assertRaises(ValueError):
+            self._score('{"a": {}}', ["id"], "$.a..b")
+
+    def test_agrees_with_json_path_exists_on_single_key(self):
+        for output in (
+            '{"result": {"id": 7}}',
+            '{"result": {"id": null}}',
+            '{"result": {"id": 0}}',
+            '{"result": {"other": 1}}',
+            '{"result": {}}',
+        ):
+            by_keys = self._score(output, ["id"])
+            plain = score_case(
+                _case(
+                    {
+                        "type": "json_path_exists",
+                        "path": "$.result.id",
+                    }
+                ),
+                output,
+            )
+            self.assertEqual(by_keys[0], plain[0], output)
+            self.assertEqual(by_keys[2], plain[2], output)
+
+
 class TestJsonPathRegexScorer(unittest.TestCase):
     def test_match_passes(self):
         ok, detail, score = score_case(

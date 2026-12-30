@@ -78,6 +78,8 @@ Design
        "expected_types": ["int", "float"]}
       {"type": "json_path_not_type_any", "path": "$.result.total",
        "expected_types": ["str", "null"]}
+      {"type": "json_path_keys_all", "path": "$.result",
+       "keys": ["id", "status", "total"]}
       {"type": "json_path_count", "path": "$.items", "min": 2, "max": 5}
       {"type": "json_path_not_count", "path": "$.items", "min": 2, "max": 5}
       {"type": "json_path_length", "path": "$.message", "min": 5, "max": 50}
@@ -5772,6 +5774,96 @@ def score_json_path_not_type_any(
         f"expected {path} not to be one of "
         f"{', '.join(expected_types)}, got {actual}",
         0.0,
+    )
+
+
+def score_json_path_keys_all(
+    output: str, path: str, keys: Any
+) -> tuple:
+    """Pass when the object at ``path`` in the output JSON has
+    every listed key.
+
+    The object-shape counterpart of ``score_contains_all``:
+    where that scorer checks that every listed substring is
+    present in the output text, this one checks that every
+    listed key is present on the object at a path — a
+    ``result`` object that must carry ``id``, ``status``, and
+    ``total`` whatever their values, a ``metadata`` object
+    that must name its ``source`` and ``version``, a
+    ``user`` object that must not drop its ``email``. Only
+    presence counts, like ``json_path_exists``: a key whose
+    value is ``null``, ``0``, ``false``, or ``""`` is still
+    present, extra keys on the object are fine, and the
+    values themselves are not checked. An empty ``keys``
+    list passes on a present object: there is nothing
+    required to be present, like ``contains_all``. The path
+    is the same dotted language ``json_path`` uses
+    (optional ``$`` prefix, ``[n]`` array indices), so
+    ``$.result`` and ``results[0]`` both work, and the root
+    path ``$`` checks the whole document. An output that is
+    not valid JSON fails with a score of 0.0, a missing key
+    or index fails the same way, and a value at the path
+    that is not an object — a list, a string, a number, a
+    bool, or ``null`` — fails too, even for an empty
+    ``keys`` list: there is no object whose keys could be
+    checked. A missing ``path``, a malformed path, or a
+    missing or non-list ``keys``, or a non-string entry in
+    it, is a scorer error, checked before the output is
+    read. Partial credit, like ``contains_all``: the score
+    is the fraction of listed keys present, so an object
+    carrying two of three required keys earns two thirds of
+    its weight, and a case only counts as passed when every
+    key is present (score 1.0). On a single-key list the
+    verdict and score agree with ``json_path_exists`` on
+    that key under the object — that consistency check is
+    pinned in the tests.
+    """
+    if not isinstance(keys, list):
+        raise ValueError(
+            "json_path_keys_all scorer requires a 'keys' list"
+        )
+    for key in keys:
+        if not isinstance(key, str):
+            raise ValueError(
+                "json_path_keys_all scorer requires 'keys' "
+                f"entries to be strings, got {key!r}"
+            )
+    try:
+        value = json.loads(output)
+    except json.JSONDecodeError as exc:
+        return False, f"output is not valid JSON: {exc}", 0.0
+    steps = _parse_json_path(path)
+    found, extracted = _extract_json_path(value, steps, path)
+    if not found:
+        return False, extracted, 0.0
+    if not isinstance(extracted, dict):
+        if extracted is None:
+            actual = "null"
+        elif isinstance(extracted, bool):
+            actual = "bool"
+        else:
+            actual = type(extracted).__name__
+        return (
+            False,
+            f"expected {path} to be an object, got {actual}",
+            0.0,
+        )
+    if not keys:
+        return True, f"{path} has all keys, no listed keys", 1.0
+    missing = [key for key in keys if key not in extracted]
+    score = (len(keys) - len(missing)) / len(keys)
+    if not missing:
+        return (
+            True,
+            f"{path} has all keys: "
+            + ", ".join(repr(key) for key in keys),
+            1.0,
+        )
+    return (
+        False,
+        f"{path} missing keys: "
+        + ", ".join(repr(key) for key in missing),
+        score,
     )
 
 
@@ -11635,6 +11727,8 @@ SCORER_TYPES = (
      "the value at the JSON path has one of the listed types"),
     ("json_path_not_type_any", {"path": "$.result.total", "expected_types": ["str", "null"]},
      "the value at the JSON path has none of the listed types"),
+    ("json_path_keys_all", {"path": "$.result", "keys": ["id", "status", "total"]},
+     "the object at the JSON path has every listed key"),
     ("json_path_regex", {"path": "$.result.id", "pattern": r"^USR-\d+$"},
      "the string at the JSON path matches the regex"),
     ("json_path_not_regex", {"path": "$.message", "patterns": [r"error", r"fail"]},
@@ -12791,6 +12885,21 @@ def score_case(case: Case, output: str, judges: Optional[dict] = None) -> tuple:
             output,
             str(spec["path"]),
             expected_types,
+        )
+    if kind == "json_path_keys_all":
+        if "path" not in spec:
+            raise ValueError(
+                "json_path_keys_all scorer requires a 'path'"
+            )
+        keys = spec.get("keys")
+        if not isinstance(keys, list):
+            raise ValueError(
+                "json_path_keys_all scorer requires a 'keys' list"
+            )
+        return score_json_path_keys_all(
+            output,
+            str(spec["path"]),
+            keys,
         )
     if kind == "json_path_regex":
         if "path" not in spec:
